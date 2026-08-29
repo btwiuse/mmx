@@ -42,6 +42,7 @@ type Resolved struct {
 	NoColor        bool
 	DryRun         bool
 	NonInteractive bool
+	Async          bool
 
 	NeedsRegionDetection bool
 	ConfigPath           string
@@ -59,6 +60,11 @@ type Flags struct {
 	NoColor        bool
 	DryRun         bool
 	NonInteractive bool
+
+	// Async is read from MINIMAX_ASYNC (CLI flag wire-up happens in
+	// individual commands; we expose it here so background commands like
+	// `video generate --async` don't have to reach into the env directly).
+	Async bool
 }
 
 // Resolve builds a Resolved from file + flags + env. Mirrors
@@ -157,6 +163,7 @@ func Resolve(flags Flags) (*Resolved, error) {
 		NoColor:        flags.NoColor || os.Getenv("NO_COLOR") != "" || !termIsTTY(),
 		DryRun:         flags.DryRun,
 		NonInteractive: flags.NonInteractive,
+		Async:          os.Getenv("MINIMAX_ASYNC") == "1",
 
 		NeedsRegionDetection: needsRegionDetection,
 		ConfigPath:           ConfigPath(),
