@@ -24,7 +24,13 @@ Updated whenever a command's status changes.
 
 ## text (`mmx/cmd/text/text.go`)
 
-* `text chat`, `text repl` — stubs. **Status:** stub.
+* `text chat` — sends a request to `/anthropic/v1/messages`. Supports
+  `--message` (repeatable, with optional `role:` prefix), `--messages-file`
+  (or `-` for stdin), `--system`, `--model`, `--max-tokens`,
+  `--temperature`, `--top-p`, `--stream`, `--tool`, `--output`, `--quiet`.
+  `x-api-key` auth style. `text repl` — stub. **Status:** chat
+  implemented, repl pending (interactive loop is out of scope for the
+  initial port).
 
 ## speech (`mmx/cmd/speech/speech.go`)
 
