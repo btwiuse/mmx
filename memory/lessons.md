@@ -1,0 +1,59 @@
+# Lessons & gotchas
+
+Concrete pitfalls confirmed by reading or building the code. Every claim
+cites a file path or command.
+
+## Cobra + fang wiring
+
+- **Global flag placeholders are dropped by fang.** `fang@v2.0.1/help.go:374-377`
+  renders flags as `--<name>` only — the `<key>` / `<value>` placeholders
+  from pflag are not preserved. `bindGlobalFlag` in `mmx/mmx.go` injects
+  the placeholder into the description (`"<Key> API key (overrides all
+  other auth)"`) so the rendered help stays useful. See
+  `repo-layout.md` for the exact behaviour.
+- **Persistent flag definitions must be attached BEFORE subcommands.** If
+  you attach globals at the same time a subcommand adds its own flag with
+  the same name, cobra silently drops the inherited definition and CLI
+  invocations like `mmx <cmd> --region cn` fail with `unknown flag`. Order
+  in `NewRootCommand`: build root → `AddCommand(…)` → `bindGlobalFlag`
+  loop.
+- **cobra's `cmd.PersistentFlags()` does NOT include inherited parents by
+  default.** Reading a global bool requires walking up to
+  `cmd.Root().PersistentFlags()` (auth.go `boolOf` does this). Until we
+  unify on `cmd.Flags().LookupGlobally` or a custom helper, every
+  resource has to replicate the walk.
+
+## Config resolution
+
+- `normalizeOutput` was originally written to map `""` → `"text"`, which
+  collapsed the fallback chain in `Resolve`: empty `flags.Output` always
+  became `"text"` and the file's `output: "json"` was never consulted.
+  Fixed in `mmx/internal/config/resolve.go:222` — empty/invalid input
+  now stays `""` and the chain picks `file.Output` correctly.
+- `config.WriteFile` writes to a sibling temp file then renames (with an
+  EXDEV fallback). Tests see this in `TestWriteAndReadRoundTrip`: the
+  final file mode is `0600`, the JSON parses back, and no temp file is
+  left behind.
+- Region detection sends requests to BOTH the global and CN host and
+  reads JSON for `base_resp.status_code == 0`. Without the dual-style
+  probe (`Authorization: Bearer` AND `x-api-key`), some key types
+  generate false negatives.
+
+## Test isolation
+
+- Tests that touch user config must set `MMX_CONFIG_DIR=$(t.TempDir())`
+  (or equivalent via `t.Setenv`). The `auth_test.go` and `config_test.go`
+  suites both rely on this. Tests that don't set the env would silently
+  read or write `~/.mmx/config.json`.
+- During manual testing, wrap commands in `MMX_CONFIG_DIR=$(mktemp -d)`
+  and remove the temp dir on success. Bash snippet lives in
+  `memory/auth-credentials.md`.
+
+## Misc
+
+- `mmx-go/1.0` User-Agent identifies the Go port; upstream is
+  `mmx-cli/${CLI_VERSION}`. Both are visible only when verbose mode is
+  enabled.
+- JSON output uses `encoding/json.MarshalIndent` (2 spaces, trailing
+  newline) to match upstream. Going one-shot via `json.Encoder` would
+  drop the indent.

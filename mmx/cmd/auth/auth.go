@@ -2,10 +2,22 @@
 package auth
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
 	"github.com/spf13/cobra"
 
 	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
+	"github.com/btwiuse/mmx/mmx/internal/config"
+	"github.com/btwiuse/mmx/mmx/internal/errs"
 )
+
+var _ = fmt.Fprint // keep fmt available as the package grows
 
 // NewCmd returns the `mmx auth` resource command with its subcommands.
 func NewCmd() *cobra.Command {
@@ -34,7 +46,7 @@ Examples:
   mmx auth login --recommend --region=cn`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdhelpers.Err("auth login")
+			return runLogin(cmd.Context(), cmd)
 		},
 	}
 	c.Flags().String("api-key", "", "Skip the menu and save this API key directly")
@@ -48,7 +60,7 @@ func newStatusCmd() *cobra.Command {
 		Short: "Show current authentication state",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdhelpers.Err("auth status")
+			return runStatus(cmd)
 		},
 	}
 }
@@ -70,7 +82,370 @@ func newLogoutCmd() *cobra.Command {
 		Short: "Clear stored credentials",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdhelpers.Err("auth logout")
+			return runLogout()
 		},
 	}
+}
+
+// ── status ─────────────────────────────────────────────────────────────────
+
+type statusReport struct {
+	Method    string        `json:"method"`
+	Source    string        `json:"source"`
+	Key       string        `json:"key,omitempty"`
+	OAuth     *oauthStatus  `json:"oauth,omitempty"`
+	Region    config.Region `json:"region"`
+	BaseURL   string        `json:"base_url"`
+	Account   string        `json:"account,omitempty"`
+	Config    string        `json:"config_file"`
+	Timestamp string        `json:"timestamp"`
+}
+
+type oauthStatus struct {
+	Account     string `json:"account,omitempty"`
+	ResourceURL string `json:"resource_url,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	Region      string `json:"region,omitempty"`
+	Masked      string `json:"access_token,omitempty"`
+}
+
+func runStatus(cmd *cobra.Command) error {
+	_, cfg, err := resolveRunConfig(cmd)
+	if err != nil {
+		return err
+	}
+	report := buildStatusReport(cfg)
+
+	if cfg.Output == "json" {
+		return json.NewEncoder(os.Stdout).Encode(report)
+	}
+	if report.Method == "none" {
+		fmt.Fprintln(os.Stderr, "Not logged in.")
+		fmt.Fprintln(os.Stderr, "  mmx auth login              Choose MiniMax OAuth (Global/China) or paste an API key")
+		fmt.Fprintln(os.Stderr, "  mmx auth login --api-key    Save an API key directly")
+		return nil // friendly hint, not an error
+	}
+	fmt.Printf("Method:        %s\n", report.Method)
+	if report.Source != "" {
+		fmt.Printf("Source:        %s\n", report.Source)
+	}
+	if report.Key != "" {
+		fmt.Printf("Key:           %s\n", report.Key)
+	}
+	if report.OAuth != nil {
+		fmt.Printf("Account:       %s\n", report.OAuth.Account)
+		fmt.Printf("Access Token:  %s\n", report.OAuth.Masked)
+		if report.OAuth.ExpiresAt != "" {
+			fmt.Printf("Expires:       %s\n", report.OAuth.ExpiresAt)
+		}
+		if report.OAuth.Region != "" {
+			fmt.Printf("OAuth Region:  %s\n", report.OAuth.Region)
+		}
+		if report.OAuth.ResourceURL != "" {
+			fmt.Printf("Resource URL:  %s\n", report.OAuth.ResourceURL)
+		}
+	}
+	fmt.Printf("Region:        %s\n", report.Region)
+	fmt.Printf("Base URL:      %s\n", report.BaseURL)
+	fmt.Printf("Config file:   %s\n", report.Config)
+	return nil
+}
+
+func buildStatusReport(cfg *config.Resolved) statusReport {
+	r := statusReport{
+		Region:    config.RegionGlobal,
+		BaseURL:   config.RegionHosts(config.RegionGlobal).API,
+		Config:    config.ConfigPath(),
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
+	file := config.LoadFile()
+	if file.Region != "" {
+		r.Region = file.Region
+	}
+	r.BaseURL = config.RegionHosts(r.Region).API
+
+	switch {
+	case cfg.APIKey != "":
+		r.Method, r.Source, r.Key = "api-key", "flag", config.MaskToken(cfg.APIKey)
+	case cfg.OAuth != nil && cfg.OAuth.AccessToken != "":
+		r.Method = "oauth"
+		r.Source = "config.json"
+		r.OAuth = &oauthStatus{
+			Account:     cfg.OAuth.Account,
+			ResourceURL: cfg.OAuth.ResourceURL,
+			ExpiresAt:   cfg.OAuth.ExpiresAt,
+			Region:      string(cfg.OAuth.Region),
+			Masked:      config.MaskToken(cfg.OAuth.AccessToken),
+		}
+		if cfg.OAuth.Account != "" {
+			r.Account = cfg.OAuth.Account
+		}
+	case cfg.FileAPIKey != "":
+		r.Method, r.Source, r.Key = "api-key", "config.json", config.MaskToken(cfg.FileAPIKey)
+	default:
+		r.Method, r.Source = "none", "missing"
+	}
+	return r
+}
+
+// ── login ──────────────────────────────────────────────────────────────────
+
+func runLogin(ctx context.Context, cmd *cobra.Command) error {
+	apiKey, _ := cmd.Flags().GetString("api-key")
+	region, _ := cmd.Flags().GetString("region")
+	// (mmx-cli supports a `--recommend` shortcut that bypasses the auth
+	// menu; we don't yet implement interactive OAuth, so it's a no-op
+	// until that lands.)
+	if apiKey == "" {
+		fmt.Fprintln(os.Stderr, "OAuth login is not yet implemented in the Go port.")
+		fmt.Fprintln(os.Stderr, "Use --api-key for now:  mmx auth login --api-key <key>")
+		return errs.New(errs.Usage, "interactive OAuth login not implemented")
+	}
+	return persistAPIKey(ctx, apiKey, region)
+}
+
+func persistAPIKey(ctx context.Context, apiKey, explicitRegion string) error {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return errs.New(errs.Usage, "API key cannot be empty")
+	}
+
+	if config.IsSecretKey(apiKey) {
+		return persistSecretKey(ctx, apiKey, explicitRegion)
+	}
+
+	region, err := resolveRegion(ctx, apiKey, explicitRegion)
+	if err != nil {
+		return err
+	}
+	if err := config.ValidateRegion(region); err != nil {
+		return err
+	}
+
+	// Probe once more on the chosen region to fail loud on a wrong key.
+	probe := config.ProbeRegion(ctx, config.RegionHosts(region).API, apiKey)
+	switch probe {
+	case config.ProbeAuthorized:
+		// proceed
+	case config.ProbeUnauthorized:
+		return errs.New(errs.Auth,
+			"API key validation failed. Check that the key is valid and belongs to a Token Plan.")
+	case config.ProbeUnreachable:
+		fmt.Fprintf(os.Stderr,
+			"Warning: could not reach the %s API endpoint.\n"+
+				"Saving the region anyway; requests may fail until validation succeeds.\n",
+			region)
+	case config.ProbeInconclusive:
+		fmt.Fprintf(os.Stderr,
+			"Warning: %s API endpoint returned an inconclusive response.\n",
+			region)
+	}
+
+	cfg := config.LoadFile()
+	cfg.APIKey = apiKey
+	cfg.Region = region
+	cfg.OAuth = nil // OAuth and api_key are mutually exclusive
+	if err := config.WriteFile(cfg); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "API key saved to %s\n", config.ConfigPath())
+	fmt.Printf("✓ Token Plan API key saved (region=%s)\n", region)
+	return nil
+}
+
+// resolveRegion selects the region to use for a non-secret key. An explicit
+// flag (or env MINIMAX_REGION) wins; otherwise we probe both regions.
+func resolveRegion(ctx context.Context, apiKey, explicit string) (config.Region, error) {
+	if explicit != "" {
+		return config.Region(explicit), nil
+	}
+	return config.DetectRegion(ctx, apiKey)
+}
+
+func persistSecretKey(ctx context.Context, apiKey, explicitRegion string) error {
+	hits := map[config.Region]bool{}
+	for _, r := range config.AllRegions {
+		ok, err := probeSecretKey(ctx, config.RegionHosts(r).API, apiKey)
+		if err == nil && ok {
+			hits[r] = true
+		}
+	}
+	region := config.Region(explicitRegion)
+	if region == "" {
+		for _, r := range config.AllRegions {
+			if hits[r] {
+				region = r
+				break
+			}
+		}
+	}
+	if region == "" {
+		return errs.New(errs.Auth,
+			"API key validation failed. Check that the key is valid and belongs to an API secret key.")
+	}
+	if err := config.ValidateRegion(region); err != nil {
+		return err
+	}
+	cfg := config.LoadFile()
+	cfg.APIKey = apiKey
+	cfg.Region = region
+	cfg.OAuth = nil
+	if err := config.WriteFile(cfg); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "API key saved to %s\n", config.ConfigPath())
+	fmt.Printf("✓ Secret API key saved (region=%s)\n", region)
+	return nil
+}
+
+func probeSecretKey(ctx context.Context, baseURL, apiKey string) (bool, error) {
+	u := strings.TrimRight(baseURL, "/") + "/account/query_balance"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return false, nil
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return false, nil
+	}
+	var data struct {
+		BaseResp *struct {
+			StatusCode int `json:"status_code"`
+		} `json:"base_resp"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&data); err != nil {
+		return false, err
+	}
+	return data.BaseResp != nil && data.BaseResp.StatusCode == 0, nil
+}
+
+// ── logout ─────────────────────────────────────────────────────────────────
+
+func runLogout() error {
+	cfg := config.LoadFile()
+	cfg.APIKey = ""
+	cfg.OAuth = nil
+	if err := config.WriteFile(cfg); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Cleared credentials at %s\n", config.ConfigPath())
+	return nil
+}
+
+// ── Run-time flag → Config glue ────────────────────────────────────────────
+
+// resolveRunConfig pulls the cobra PersistentFlags into a config.Flags, runs
+// config.Resolve, and writes back the (resolved) region when detection
+// produced a fresh value. Centralized so every auth subcommand sees the
+// same view.
+func resolveRunConfig(cmd *cobra.Command) (config.Flags, *config.Resolved, error) {
+	f := extractFlags(cmd)
+	cfg, err := config.Resolve(f)
+	if err != nil {
+		return f, nil, err
+	}
+	if cfg.NeedsRegionDetection {
+		// Best effort — surface the detected region; do not abort login on
+		// network blips here. The save happens inside the login path itself.
+		f.Region = string(cfg.Region)
+	}
+	return f, cfg, nil
+}
+
+// extractFlags copies the (command-tree-wide) persistent flag values into a
+// config.Flags struct.
+func extractFlags(cmd *cobra.Command) config.Flags {
+	stringOf := func(name string) string {
+		if cmd == nil {
+			return ""
+		}
+		if cmd.Root() != nil {
+			if v, err := cmd.Root().PersistentFlags().GetString(name); err == nil {
+				return v
+			}
+		}
+		if v, err := cmd.Flags().GetString(name); err == nil {
+			return v
+		}
+		if v, err := cmd.PersistentFlags().GetString(name); err == nil {
+			return v
+		}
+		return ""
+	}
+	intOf := func(name string) int {
+		if cmd == nil {
+			return 0
+		}
+		if cmd.Root() != nil {
+			if v, err := cmd.Root().PersistentFlags().GetInt(name); err == nil {
+				return v
+			}
+		}
+		if v, err := cmd.Flags().GetInt(name); err == nil {
+			return v
+		}
+		return 0
+	}
+
+	return config.Flags{
+		APIKey:         stringOf("api-key"),
+		Region:         stringOf("region"),
+		BaseURL:        stringOf("base-url"),
+		Output:         stringOf("output"),
+		Timeout:        intOf("timeout"),
+		Quiet:          boolOf(cmd, "quiet"),
+		Verbose:        boolOf(cmd, "verbose"),
+		NoColor:        boolOf(cmd, "no-color"),
+		DryRun:         boolOf(cmd, "dry-run"),
+		NonInteractive: boolOf(cmd, "non-interactive"),
+	}
+}
+
+func stringOf(v any) string { //nolint:unused
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func intOf(v any) int { //nolint:unused
+	switch x := v.(type) {
+	case int:
+		return x
+	case int32:
+		return int(x)
+	case int64:
+		return int(x)
+	case float64:
+		return int(x)
+	}
+	return 0
+}
+
+func boolOf(cmd *cobra.Command, name string) bool {
+	if cmd == nil {
+		return false
+	}
+	if cmd.Root() != nil {
+		if f := cmd.Root().PersistentFlags().Lookup(name); f != nil && f.Value.Type() == "bool" {
+			if v, err := cmd.Root().PersistentFlags().GetBool(name); err == nil {
+				return v
+			}
+		}
+	}
+	if f := cmd.Flags().Lookup(name); f != nil && f.Value.Type() == "bool" {
+		if v, err := cmd.Flags().GetBool(name); err == nil {
+			return v
+		}
+	}
+	return false
 }
