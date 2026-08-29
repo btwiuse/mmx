@@ -17,6 +17,25 @@ import (
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 )
 
+func init() {
+	// Wire OAuth token refresh into the config subsystem so any command
+	// that calls cfg.CredentialToken() transparently rotates an expiring
+	// access_token. The save hook persists refreshed credentials back to
+	// ~/.mmx/config.json so subsequent calls see the new token.
+	config.SetOAuthRefresher(internalauth.EnsureFreshToken, saveOAuthCreds)
+}
+
+// saveOAuthCreds is the persistence hook passed to the refresher. It
+// reads the file, swaps in the refreshed oauth block, and writes the
+// result back.
+func saveOAuthCreds(file *config.File, creds *config.OAuthCredentials) error {
+	if file == nil {
+		return errs.New(errs.General, "saveOAuthCreds: nil file")
+	}
+	file.OAuth = creds
+	return config.WriteFile(*file)
+}
+
 var _ = fmt.Fprint // keep fmt available as the package grows
 
 // NewCmd returns the `mmx auth` resource command with its subcommands.

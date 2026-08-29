@@ -94,3 +94,23 @@ cites a file path or command.
   suite already enforces this via `t.Setenv`; manual runs need the
   same care. Plan: add a guard in `cmdhelpers` or a Makefile target
   that hard-wires the env for any `run-shell` helper.
+## OAuth transparent refresh
+
+The `config` package can't import `internal/auth` (would be a cycle).
+Instead `cmd/auth/auth.go` registers a refresh hook via
+`config.SetOAuthRefresher` at init time:
+
+```go
+func init() {
+    config.SetOAuthRefresher(internalauth.EnsureFreshToken, saveOAuthCreds)
+}
+```
+
+`cfg.CredentialToken()` then transparently rotates expiring OAuth
+tokens by calling the registered refresh+save pair when the cached
+access_token is within RefreshBufferMs of expiry. Single behavior
+change, every command benefits; no per-command wiring.
+
+The save hook must round-trip through `config.WriteFile` so the
+newly rotated values hit disk before the function returns; otherwise
+a retry on the same call would see the same stale token.

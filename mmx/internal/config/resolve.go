@@ -10,6 +10,50 @@ import (
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 )
 
+// refreshHook is the signature internal/auth provides to refresh-and-save
+// OAuth tokens. config stores one slot (set via SetOAuthRefresher at
+// process startup) so the auth package can break the import cycle.
+type refreshHook func(
+	ctx context.Context,
+	creds *OAuthCredentials,
+	save func(*OAuthCredentials) error,
+) (string, error)
+
+// globalRefresher holds the active refresh hook. nil when the auth
+// package hasn't initialised it.
+var (
+	globalRefresher       refreshHook
+	globalRefresherSave    func(*File, *OAuthCredentials) error
+)
+
+// SetOAuthRefresher registers the auth package's EnsureFreshToken + save
+// hook so subsequent CredentialToken calls transparently rotate
+// expiring OAuth tokens. Called once from mmx/internal/auth at init.
+func SetOAuthRefresher(
+	refresh refreshHook,
+	save func(file *File, creds *OAuthCredentials) error,
+) {
+	globalRefresher = refresh
+	globalRefresherSave = save
+}
+
+// getOAuthRefresher returns the registered (refresh, save) tuple. save
+// adapts the auth-package's signature (it operates on the auth internal
+// file struct) into a save hook that only takes the OAuthCredentials.
+func getOAuthRefresher() (
+	refresh func(ctx context.Context, creds *OAuthCredentials, save func(*OAuthCredentials) error) (string, error),
+	save func(*OAuthCredentials) error,
+	ok bool,
+) {
+	if globalRefresher == nil {
+		return nil, nil, false
+	}
+	return globalRefresher, func(c *OAuthCredentials) error {
+		file := LoadFile()
+		return globalRefresherSave(&file, c)
+	}, true
+}
+
 // Resolved is the runtime configuration. It is recomputed from flags + file
 // before every command, mirroring mmx-cli's loadConfig function.
 //
@@ -191,14 +235,34 @@ func (c *Resolved) HasCredential() bool {
 // in js/src/auth/resolver.ts.
 //
 // Order: --api-key > oauth access_token (refreshed if needed) > file api_key.
+//
+// For OAuth, this method transparently refreshes an expired access token
+// (within RefreshBufferMs of expiry) and persists the rotated credentials
+// via internalauth.EnsureFreshToken. The refresh helper is wired lazily
+// via SetOAuthRefresher to avoid an import cycle (config → auth →
+// auth depends on config). When no refresher has been registered
+// (eg. unit tests or the binary hasn't been through mmx.auth yet) we
+// return the possibly-stale token rather than failing.
 func (c *Resolved) CredentialToken() (token, source string, err error) {
+	return c.credentialToken(context.Background())
+}
+
+// credentialToken is the context-aware inner.
+func (c *Resolved) credentialToken(ctx context.Context) (token, source string, err error) {
 	if c.APIKey != "" {
 		return c.APIKey, "flag", nil
 	}
 	if c.OAuth != nil && c.OAuth.AccessToken != "" {
-		// We can't transparently refresh here without saving somewhere;
-		// Callers that need refresh should call internalauth.EnsureFreshToken
-		// with a save hook.
+		tok, save, ok := getOAuthRefresher()
+		if ok {
+			fresh, err := tok(ctx, c.OAuth, save)
+			if err != nil {
+				return "", "", err
+			}
+			return fresh, "oauth", nil
+		}
+		// No refresher wired (eg. test scenario). Return the cached token;
+		// callers can still detect expiry via their own auth handlers.
 		return c.OAuth.AccessToken, "oauth", nil
 	}
 	if c.FileAPIKey != "" {
