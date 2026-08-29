@@ -71,3 +71,16 @@ cites a file path or command.
   public-`At` form passes baseURL verbatim; the public-one looks it up.
 - `MaxRefreshRetries` + `RefreshRetryBase` mirror upstream's retry/backoff
   shape (5xx → exponential; 4xx → give up immediately). Tests prove both.
+## Speech / Hex audio
+
+- The `/v1/get_voice` and other endpoints sometimes add new top-level
+  fields between releases (`created_time` was new in the snapshot we
+  hit). `httpclient.RequestJSON` does NOT call `DisallowUnknownFields`
+  for this reason — strict decoding caused a regression where the
+  decoder refused to load perfectly valid responses. A future iteration
+  could re-introduce strictness behind a `--strict-schema` debug flag.
+
+- Hex-encoded audio (`data.audio`) must be decoded via `hex.DecodeString`
+  before being written to disk. Validate hex-ness and even length first
+  so we surface bad upstream payloads as a typed General exit code
+  instead of mid-write crashes.

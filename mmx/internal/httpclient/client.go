@@ -142,7 +142,9 @@ func (c *Client) RequestJSON(ctx context.Context, cfg *config.Resolved, opts Req
 	}
 
 	dec := json.NewDecoder(res.Body)
-	dec.DisallowUnknownFields()
+	// Don't fail on unknown fields — upstream's API surface evolves
+	// independently of our DTOs. Strict decoding caused a regression with
+	// /v1/get_voice which added `created_time` between mmx-cli releases.
 	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("decode %s response: %w", opts.URL, err)
 	}

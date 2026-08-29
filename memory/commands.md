@@ -34,7 +34,17 @@ Updated whenever a command's status changes.
 
 ## speech (`mmx/cmd/speech/speech.go`)
 
-* `speech synthesize`, `speech voices` — stubs. **Status:** stub.
+* `speech synthesize` — posts to `/v1/t2a_v2`. Honors `--model`,
+  `--text` (or `--text-file`, or first positional), `--voice`,
+  `--speed`/`--volume`/`--pitch`, `--emotion`, `--text-normalization`,
+  `--latex-read`, `--format {mp3,pcm,flac,wav}`, `--sample-rate`,
+  `--bitrate`, `--channels`, `--language`, `--subtitles`,
+  `--pronunciation`, `--out`, `--stream`. Default audio format mp3;
+  `--stream` requires mp3. Hex `audio` decoded to file when `--out`
+  is set; otherwise prints `audio_url` for piping. Subs downloaded
+  as SRT (best-effort; non-fatal on errors). **Status:** implemented.
+* `speech voices` — lists system voices from `/v1/get_voice`.
+  Honors `--language` prefix filter. **Status:** implemented.
 
 ## image (`mmx/cmd/image/image.go`)
 
