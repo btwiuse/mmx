@@ -84,3 +84,13 @@ cites a file path or command.
   before being written to disk. Validate hex-ness and even length first
   so we surface bad upstream payloads as a typed General exit code
   instead of mid-write crashes.
+## Test isolation discipline
+
+- The "smoke all commands" loop above accidentally ran several commands
+  against the **real** user `~/.mmx/config.json` because the test omitted
+  `MMX_CONFIG_DIR`. The result was that `auth logout` cleared the live
+  api_key. Lesson: every shell-side smoke test MUST prefix with
+  `MMX_CONFIG_DIR="$(mktemp -d -t mmx-test.XXXXXX)"`. The Go test
+  suite already enforces this via `t.Setenv`; manual runs need the
+  same care. Plan: add a guard in `cmdhelpers` or a Makefile target
+  that hard-wires the env for any `run-shell` helper.

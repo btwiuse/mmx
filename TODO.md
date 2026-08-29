@@ -121,3 +121,18 @@ Each one ships as a single command (or three for video).
 * Should we mirror upstream's region "detected" hint message
   ("Detecting region..." / "... detected")? Currently we print it
   silently; consider surfacing it behind a verbose flag.
+## Phase 8 — config show/set/export-schema ✅ done
+
+- [x] config show (text + JSON)
+- [x] config set with per-key validation; api_key drops oauth
+- [x] config export-schema (auto-walks cobra tree)
+
+## Phase 9 — file upload/list/delete ✅ done
+
+- [x] Multipart upload (per-field form) to /v1/files/upload
+- [x] list rendering / delete accepting string|number file_id
+
+## Phase 10 — update ✅ done (informational only)
+
+- [x] Prints go install + rebuild-from-checkout paths
+- [ ] Real self-update (would download from GitHub releases) — deferred
