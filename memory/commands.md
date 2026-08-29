@@ -80,15 +80,35 @@ Updated whenever a command's status changes.
 
 ## config (`mmx/cmd/config/config.go`)
 
-* `config show`, `config set`, `config export-schema` — stubs. **Status:** stub.
+* `config show` — pretty-prints region, base URL, output, timeout,
+  config path, masked api_key, default model choices, and proxy.
+  Honors `--output json`. **Status:** implemented.
+* `config set` — validates per-key (region ∈ {global, cn},
+  output ∈ {text, json}, base_url / proxy start with http, timeout is a
+  positive int, api_key non-empty). Persists via the validated config
+  loader; setting api_key drops oauth + cached region (matches
+  upstream's mutual exclusion). **Status:** implemented.
+* `config export-schema` — walks the cobra tree and emits an
+  OpenAI-compatible JSON `[{name, description, parameters}]` document.
+  Filters out `auth `, `config `, `update` commands when no target is
+  given. 17 commands auto-enumerated in our tree. **Status:** implemented.
 
 ## file (`mmx/cmd/file/file.go`)
 
-* `file upload`, `file list`, `file delete` — stubs. **Status:** stub.
+* `file upload` — multipart-encodes a local file and POSTs to
+  `/v1/files/upload` with the supplied `--purpose` (default `retrieval`).
+  Honours `--dry-run`. **Status:** implemented.
+* `file list` — GETs `/v1/files/list`, renders columns (id,
+  filename, purpose, bytes, created-at). JSON mode dumps the raw
+  payload. **Status:** implemented.
+* `file delete` — POSTs `{file_id}` to `/v1/files/delete`.
+  Accepts numeric or string IDs. **Status:** implemented.
 
 ## update (`mmx/cmd/update/update.go`)
 
-* `update` — stub. **Status:** stub.
+* `update` — informational-only; prints the recommended paths
+  (`go install github.com/btwiuse/mmx/cmd/mmx@latest` and rebuild-from-checkout).
+  No self-update yet. **Status:** implemented (no self-update).
 
 ## Internal helpers shipped so far
 
