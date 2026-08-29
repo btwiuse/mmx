@@ -30,9 +30,6 @@ output (JSON or formatted table). Auth must be stable first; subsequent
 resources mostly consume the same `Config` object.
 
 ## Phase 1 — auth ✅ done
-
-- [x] Read upstream auth flow (`js/src/auth/*` and `js/src/config/*`)
-- [x] Create `mmx/internal/config/` with paths, schema, atomic loader
 - [x] Create `mmx/internal/httpclient/` (timeouts, JSON helpers,
       error-envelope translation)
 - [x] Create `mmx/internal/output/` (text + JSON helpers)
@@ -43,7 +40,7 @@ resources mostly consume the same `Config` object.
 - [x] Implement `auth logout` (clear api_key + oauth fields)
 - [x] Test isolation via `MMX_CONFIG_DIR`, real `~/.mmx/` left untouched
 - [x] Unit tests for `config` package and `auth` status/logout branches
-- [ ] Implement `auth refresh` (depends on OAuth device flow)
+- [x] Implement `auth refresh` (lands in phase 3 with OAuth device flow)
 
 ## Phase 2 — quota show ✅ done
 
@@ -60,16 +57,30 @@ Smoke-test for `httpclient` + first end-to-end quota path.
       precedence).
 - [ ] Tests: hit live API with the real key (configurable test endpoint)
 
-## Phase 3 — auth login OAuth + refresh
+## Phase 3 — auth login OAuth + refresh ✅ done
 
-Adds the device-code flow: open browser, poll token endpoint, persist
-credentials, support rotation on expiry.
+- [x] OAuth device flow (`DeviceCodeLoginAt`, with PKCE S256)
+- [x] Token refresh (`RefreshAccessTokenAt`, 5xx retry + 4xx fail-fast)
+- [x] `auth login` default path (no --api-key) routes to OAuth
+- [x] `auth refresh` rotates stored refresh_token, saves result
+- [x] `--region` flag honored; default region for OAuth is `global`
+- [x] Tests: PKCE shape, retry/backoff, 4xx fail-fast, device flow
+  round-trip via httptest, expired-token refresh path
+- [ ] CredentialToken integration: future commands opt into
+      refresh-on-401 via the new `CredentialTokenWithRefresh` hook
+- [ ] Browser launch on non-macOS (Linux xdg-open, Windows start)
 
-## Phase 4 — text (chat, repl)
+## Phase 4 — text chat
 
-- [ ] `text chat` — stream-friendly request, talk to `/anthropic/v1/messages`
-- [ ] `text repl` — multi-turn interactive loop (out of scope for the
-      initial port; document as deferred)
+End-to-end test against `/anthropic/v1/messages`.
+
+## Phase 4 — text chat ✅ done
+
+- [x] `text chat` — stream-friendly request, talk to `/anthropic/v1/messages`
+
+## Phase 5 — speech (next)
+
+`/v1/t2a_v2` for synthesize, `/v1/get_voice` for voices list.
 
 ## Phase 5 — speech
 

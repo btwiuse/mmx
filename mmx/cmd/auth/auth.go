@@ -12,7 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
+	internalauth "github.com/btwiuse/mmx/mmx/internal/auth"
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 )
@@ -71,7 +71,7 @@ func newRefreshCmd() *cobra.Command {
 		Short: "Refresh the OAuth access token",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdhelpers.Err("auth refresh")
+			return runRefresh(cmd.Context())
 		},
 	}
 }
@@ -193,15 +193,47 @@ func buildStatusReport(cfg *config.Resolved) statusReport {
 func runLogin(ctx context.Context, cmd *cobra.Command) error {
 	apiKey, _ := cmd.Flags().GetString("api-key")
 	region, _ := cmd.Flags().GetString("region")
-	// (mmx-cli supports a `--recommend` shortcut that bypasses the auth
-	// menu; we don't yet implement interactive OAuth, so it's a no-op
-	// until that lands.)
-	if apiKey == "" {
-		fmt.Fprintln(os.Stderr, "OAuth login is not yet implemented in the Go port.")
-		fmt.Fprintln(os.Stderr, "Use --api-key for now:  mmx auth login --api-key <key>")
-		return errs.New(errs.Usage, "interactive OAuth login not implemented")
+	recommend, _ := cmd.Flags().GetBool("recommend")
+
+	if apiKey != "" {
+		return persistAPIKey(ctx, apiKey, region)
 	}
-	return persistAPIKey(ctx, apiKey, region)
+
+	// No --api-key → fall through to OAuth device flow. Honor --region
+	// when set (recommended in non-interactive/CI use); otherwise default
+	// to global so the device-code login is immediately runnable.
+	chosenRegion := config.RegionGlobal
+	if region != "" {
+		chosenRegion = config.Region(region)
+		if err := config.ValidateRegion(chosenRegion); err != nil {
+			return err
+		}
+	}
+	_ = recommend // accepted for CLI parity, current implementation has
+	// no menu so the flag is a no-op the same way it is when both --api-key
+	// and --region are absent.
+
+	creds, err := internalauth.DeviceCodeLogin(ctx, chosenRegion, os.Stderr)
+	if err != nil {
+		return err
+	}
+
+	cfg := config.LoadFile()
+	cfg.APIKey = "" // OAuth and api_key are mutually exclusive
+	cfg.Region = chosenRegion
+	cfg.OAuth = creds
+	if cfg.OAuth.ResourceURL == "" {
+		// Fall back to the regional default if the auth server didn't
+		// return a per-account host override.
+		cfg.BaseURL = config.RegionHosts(chosenRegion).API
+	}
+	if err := config.WriteFile(cfg); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Logged in successfully.\n")
+	fmt.Fprintf(os.Stderr, "Credentials saved to %s\n", config.ConfigPath())
+	fmt.Printf("✓ OAuth login saved (region=%s)\n", chosenRegion)
+	return nil
 }
 
 func persistAPIKey(ctx context.Context, apiKey, explicitRegion string) error {
@@ -330,6 +362,8 @@ func probeSecretKey(ctx context.Context, baseURL, apiKey string) (bool, error) {
 
 // ── logout ─────────────────────────────────────────────────────────────────
 
+// ── logout / refresh ─────────────────────────────────────────────────────
+
 func runLogout() error {
 	cfg := config.LoadFile()
 	cfg.APIKey = ""
@@ -338,6 +372,45 @@ func runLogout() error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Cleared credentials at %s\n", config.ConfigPath())
+	return nil
+}
+
+// runRefresh forces a refresh of the OAuth access token. Useful when the
+// user knows the token is about to expire (e.g. before a long batch job)
+// and wants the error to surface immediately rather than mid-request.
+func runRefresh(ctx context.Context) error {
+	cfg := config.LoadFile()
+	if cfg.OAuth == nil || cfg.OAuth.RefreshToken == "" {
+		return errs.New(errs.Auth,
+			"No OAuth credentials on file. Run `mmx auth login` to authenticate via OAuth.")
+	}
+	region := cfg.OAuth.Region
+	if region == "" {
+		region = cfg.Region
+	}
+	if region == "" {
+		region = config.RegionGlobal
+	}
+	fresh, err := internalauth.RefreshAccessToken(ctx, region, cfg.OAuth.RefreshToken)
+	if err != nil {
+		return err
+	}
+	updated := *cfg.OAuth
+	updated.AccessToken = fresh.AccessToken
+	if fresh.RefreshToken != "" {
+		updated.RefreshToken = fresh.RefreshToken
+	}
+	updated.ExpiresAt = fresh.ExpiresAt
+	if fresh.ResourceURL != "" {
+		updated.ResourceURL = fresh.ResourceURL
+	}
+	updated.Region = region
+	cfg.OAuth = &updated
+	if err := config.WriteFile(cfg); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Refreshed OAuth tokens (region=%s).\n", region)
+	fmt.Fprintf(os.Stderr, "Expires: %s\n", fresh.ExpiresAt)
 	return nil
 }
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
@@ -188,8 +189,42 @@ func (c *Resolved) CredentialToken() (token, source string, err error) {
 		return c.APIKey, "flag", nil
 	}
 	if c.OAuth != nil && c.OAuth.AccessToken != "" {
-		// TODO: refresh when expired (Phase 2 once OAuth device flow exists).
+		// We can't transparently refresh here without saving somewhere;
+		// Callers that need refresh should call internalauth.EnsureFreshToken
+		// with a save hook.
 		return c.OAuth.AccessToken, "oauth", nil
+	}
+	if c.FileAPIKey != "" {
+		return c.FileAPIKey, "config.json", nil
+	}
+	return "", "", errs.New(errs.Auth,
+		"no credentials configured; run `mmx auth login` first")
+}
+
+// CredentialTokenWithRefresh returns a valid access token, refreshing the
+// OAuth one when it's within 5 minutes of expiry. The save hook persists
+// refreshed tokens so subsequent callers see the new values.
+//
+// The split is awkward but mirrors upstream: js/src/auth/resolver.ts does
+// the refresh-and-persist dance via ensureFreshToken, while plain
+// CredentialToken is for fast paths where staleness is acceptable.
+func (c *Resolved) CredentialTokenWithRefresh(
+	ctx context.Context,
+	refresh func(ctx context.Context, creds *OAuthCredentials, save func(*OAuthCredentials) error) (string, error),
+	save func(*OAuthCredentials) error,
+) (token, source string, err error) {
+	if c.APIKey != "" {
+		return c.APIKey, "flag", nil
+	}
+	if c.OAuth != nil && c.OAuth.AccessToken != "" {
+		if refresh == nil {
+			return c.OAuth.AccessToken, "oauth", nil
+		}
+		tok, err := refresh(ctx, c.OAuth, save)
+		if err != nil {
+			return "", "", err
+		}
+		return tok, "oauth", nil
 	}
 	if c.FileAPIKey != "" {
 		return c.FileAPIKey, "config.json", nil

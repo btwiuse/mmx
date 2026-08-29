@@ -57,3 +57,17 @@ cites a file path or command.
 - JSON output uses `encoding/json.MarshalIndent` (2 spaces, trailing
   newline) to match upstream. Going one-shot via `json.Encoder` would
   drop the indent.
+## OAuth device flow
+
+- The `expired_in` field returned by /oauth2/device/code is documented
+  upstream as "absolute Unix ms" — i.e. `0` for the epoch, not a relative
+  offset. Our test server originally returned `600000` (which is 1970-01-01
+  in UTC) and our poll loop correctly treated it as past-deadline. When
+  mocking the device flow, return a far-future ms value (e.g.
+  `9999999999000`).
+- `DeviceCodeLoginAt` exists alongside `DeviceCodeLogin` so tests can pass
+  an httptest server URL without monkey-patching `config.RegionHosts`.
+  Similarly `RefreshAccessTokenAt` mirrors `RefreshAccessToken`. The
+  public-`At` form passes baseURL verbatim; the public-one looks it up.
+- `MaxRefreshRetries` + `RefreshRetryBase` mirror upstream's retry/backoff
+  shape (5xx → exponential; 4xx → give up immediately). Tests prove both.

@@ -12,11 +12,15 @@ Updated whenever a command's status changes.
 * `auth login --api-key <key>` — validates against the chosen region (or
   autodetects via `DetectRegion`), saves with `oauth=nil`. Honours
   `--region` flag and `MMX_CONFIG_DIR` for isolation. **Status:**
-  implemented; interactive OAuth not yet (Phase 2).
+  implemented.
+* `auth login` (no `--api-key`) — runs the OAuth device-code flow via
+  `internal/auth/oauth.go`. Default region `global`; `--region` flags
+  override. **Status:** implemented (interactive browser open via `open`
+  on macOS).
+* `auth refresh` — forces a token rotation via `RefreshAccessToken`,
+  persists refreshed credentials in place. **Status:** implemented.
 * `auth logout` — clears both `api_key` and `oauth` fields, preserves
   everything else. **Status:** implemented.
-* `auth refresh` — stub (`cmdhelpers.Err("auth refresh")`). Will land
-  with the OAuth device-flow implementation. **Status:** stub.
 
 ## text (`mmx/cmd/text/text.go`)
 
