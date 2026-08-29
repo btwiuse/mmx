@@ -62,7 +62,20 @@ Updated whenever a command's status changes.
 
 ## video (`mmx/cmd/video/video.go`)
 
-* `video generate`, `video task get`, `video download` — stubs. **Status:** stub.
+* `video generate` — supports both V1 (Hailuo-2.x, S2V-01) and
+  V2 (MiniMax-H3) families. `--model MiniMax-H3` dispatches to the
+  V2 path which builds the multimodal content-item envelope (text +
+  first_frame / last_frame / reference_image / reference_video /
+  reference_audio). Auto-switches S2V-01 / Hailuo-02 on V1 when
+  `--subject-image` or `--last-frame` is set. Validates and downloads
+  via `/v2/video_generation` + `/v2/query/video_generation/<id>`.
+  Polls until `succeeded` / `failed` / `cancelled` / `expired`.
+  **Status:** implemented (V1 + V2).
+* `video task get` — dispatches to V2 when `--model MiniMax-H3`
+  is set (path-style URL); otherwise uses V1's query-string form.
+  JSON output includes the full task envelope. **Status:** implemented.
+* `video download` — resolves the file via `/v1/files/retrieve`
+  and streams the result to `--out`. **Status:** implemented.
 
 ## search (`mmx/cmd/search/search.go`)
 

@@ -1,5 +1,6 @@
 // Package video implements the `mmx video` resource: generate, task get,
-// download. V1 only; V2 (H3) is deferred to a follow-up.
+// download. Supports the V1 family (Hailuo-2.x, S2V-01) and V2 (MiniMax-H3)
+// with the multimodal content-item envelope.
 package video
 
 import (
@@ -20,6 +21,7 @@ import (
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/httpclient"
+	v2 "github.com/btwiuse/mmx/mmx/internal/video"
 )
 
 // NewCmd returns the `mmx video` resource command with subcommands.
@@ -37,12 +39,12 @@ func NewCmd() *cobra.Command {
 func newGenerateCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "generate",
-		Short: "Generate a video (V1 — Hailuo-2.x family)",
-		Long: `Generate a video (V1 — Hailuo-2.x family).
+		Short: "Generate a video (V1 Hailuo-2.x / V2 MiniMax-H3)",
+		Long: `Generate a video.
 
-Note: this port supports the legacy V1 endpoints (/v1/video_generation,
-/v1/query/video_generation) used by Hailuo-2.3, Hailuo-2.3-Fast,
-Hailuo-02, and S2V-01. The newer MiniMax-H3 (V2) is not yet wired up.
+V2 (default model MiniMax-H3) takes a multimodal content-item envelope
+(text + first_frame / last_frame / reference_image / reference_video /
+reference_audio). V1 is the legacy Hailuo-2.x family.
 
 Examples:
   mmx video generate --prompt "A man reads a book. Static shot."
@@ -50,19 +52,25 @@ Examples:
   mmx video generate --prompt "A robot painting." --async --quiet
   mmx video generate --prompt "A robot painting." --no-wait --quiet
   mmx video generate --prompt "Walk forward" --image start.jpg --last-frame end.jpg
-  mmx video generate --prompt "A detective walking" --subject-image character.jpg`,
+  mmx video generate --prompt "A detective walking" --subject-image character.jpg
+  mmx video generate --model MiniMax-H3 --prompt "Ocean waves at sunset"
+  mmx video generate --model MiniMax-H3 --prompt "The subject walks forward" --image start.jpg
+  mmx video generate --model MiniMax-H3 --prompt "Keep the same character" --reference-image character.png --reference-video motion.mp4`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runGenerate(cmd.Context(), cmd)
 		},
 	}
-	c.Flags().String("model", "MiniMax-Hailuo-2.3", "Model ID (MiniMax-Hailuo-2.3 / 2.3-Fast / 02 / S2V-01)")
+	c.Flags().String("model", "MiniMax-Hailuo-2.3", "Model ID (V1: Hailuo-2.3 / 2.3-Fast / 02 / S2V-01; V2: MiniMax-H3)")
 	c.Flags().String("prompt", "", "Video description")
-	c.Flags().String("image", "", "Input image for image-to-video (local path or URL)")
+	c.Flags().String("image", "", "Input image for image-to-video (V1) / first frame (V2)")
 	c.Flags().String("first-frame", "", "Backward-compatible alias for --image")
 	c.Flags().MarkHidden("first-frame")
-	c.Flags().String("last-frame", "", "Optional ending image (legacy SEF also requires --image)")
-	c.Flags().String("subject-image", "", "Subject reference image (S2V-01 model)")
+	c.Flags().String("last-frame", "", "Optional ending image (V1 SEF; V2 last-frame role)")
+	c.Flags().String("subject-image", "", "Subject reference image (V1 S2V-01 model)")
+	c.Flags().StringSlice("reference-image", nil, "V2 reference image (repeatable)")
+	c.Flags().StringSlice("reference-video", nil, "V2 reference video URL (repeatable)")
+	c.Flags().StringSlice("reference-audio", nil, "V2 reference audio URL (repeatable)")
 	c.Flags().String("callback-url", "", "Webhook URL for completion notification")
 	c.Flags().String("download", "", "Save video to file on completion")
 	c.Flags().Bool("no-wait", false, "Return task ID immediately without waiting")
@@ -89,13 +97,15 @@ func newTaskGetCmd() *cobra.Command {
 
 Examples:
   mmx video task get --task-id 106916112212032
-  mmx video task get --task-id 106916112212032 --output json`,
+  mmx video task get --task-id 106916112212032 --output json
+  mmx video task get --task-id 424010985738629 --model MiniMax-H3 --output json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTaskGet(cmd.Context(), cmd)
 		},
 	}
 	c.Flags().String("task-id", "", "Video generation task ID")
+	c.Flags().String("model", "", "Use MiniMax-H3 for Video Generation V2 tasks; defaults to the legacy V1 query.")
 	return c
 }
 
@@ -179,6 +189,20 @@ func runGenerate(ctx context.Context, cmd *cobra.Command) error {
 			WithHint("mmx video generate --prompt <text>")
 	}
 
+	// Resolve the target model. MiniMax-H3 is the V2 family and takes
+	// the multimodal content-item envelope; everything else is V1.
+	model := strFlag(cmd, "model")
+	if model == "" {
+		model = "MiniMax-Hailuo-2.3"
+	}
+	if v2.IsV2Model(model) {
+		return runGenerateV2(ctx, cmd, prompt, model)
+	}
+	return runGenerateV1(ctx, cmd, prompt, model)
+}
+
+// runGenerateV1 mirrors the V1 family of models (Hailuo-2.x, S2V-01).
+func runGenerateV1(ctx context.Context, cmd *cobra.Command, prompt, model string) error {
 	image := strFlag(cmd, "image")
 	firstFrame := strFlag(cmd, "first-frame")
 	if image != "" && firstFrame != "" {
@@ -195,10 +219,6 @@ func runGenerate(ctx context.Context, cmd *cobra.Command) error {
 			"--last-frame and --subject-image cannot be used together (SEF and S2V are different modes)")
 	}
 
-	model := strFlag(cmd, "model")
-	if model == "" {
-		model = "MiniMax-Hailuo-2.3"
-	}
 	if model == "MiniMax-Hailuo-2.3-Fast" && image == "" {
 		return errs.New(errs.Usage,
 			"MiniMax-Hailuo-2.3-Fast only supports I2V (image-to-video). Use --image to provide an input image.")
@@ -326,6 +346,246 @@ func runGenerate(ctx context.Context, cmd *cobra.Command) error {
 	return nil
 }
 
+// runGenerateV2 handles the V2 (MiniMax-H3) family. It builds a
+// content-item envelope from the same flag set the V1 path exposes
+// (--image, --last-frame, --subject-image, --reference-{image,video,audio},
+// --duration, --ratio, --callback-url), validates it, polls the V2 task
+// endpoint, and downloads the resulting content URL.
+func runGenerateV2(ctx context.Context, cmd *cobra.Command, prompt, model string) error {
+	image := strFlag(cmd, "image")
+	firstFrame := strFlag(cmd, "first-frame")
+	if image != "" && firstFrame != "" {
+		return errs.New(errs.Usage,
+			"--image and --first-frame are aliases; provide only one.")
+	}
+	if firstFrame != "" {
+		image = firstFrame
+	}
+	lastFrame := strFlag(cmd, "last-frame")
+	subjectImage := strFlag(cmd, "subject-image")
+	if lastFrame != "" && subjectImage != "" {
+		return errs.New(errs.Usage,
+			"--last-frame and --subject-image cannot be used together")
+	}
+
+	// Subject-image is a V1-only feature.
+	if subjectImage != "" {
+		return errs.New(errs.Usage,
+			"--subject-image is only supported by the legacy S2V-01 model. Use --reference-image for MiniMax-H3.")
+	}
+
+	images := []v2.V2ImageInput{}
+	imageDataURI := func(src string) (string, error) {
+		return imageToDataURI(src)
+	}
+	if image != "" {
+		uri, err := imageDataURI(image)
+		if err != nil {
+			return err
+		}
+		images = append(images, v2.V2ImageInput{URL: uri, Role: v2.V2RoleFirstFrame})
+	}
+	if lastFrame != "" {
+		uri, err := imageDataURI(lastFrame)
+		if err != nil {
+			return err
+		}
+		images = append(images, v2.V2ImageInput{URL: uri, Role: v2.V2RoleLastFrame})
+	}
+	for _, ref := range sliceFlag(cmd, "reference-image") {
+		uri, err := imageDataURI(ref)
+		if err != nil {
+			return err
+		}
+		images = append(images, v2.V2ImageInput{URL: uri, Role: v2.V2RoleReferenceImage})
+	}
+	referenceVideos := []string{}
+	for _, ref := range sliceFlag(cmd, "reference-video") {
+		uri, err := imageDataURI(ref)
+		if err != nil {
+			return err
+		}
+		referenceVideos = append(referenceVideos, uri)
+	}
+	referenceAudios := []string{}
+	for _, ref := range sliceFlag(cmd, "reference-audio") {
+		uri, err := imageDataURI(ref)
+		if err != nil {
+			return err
+		}
+		referenceAudios = append(referenceAudios, uri)
+	}
+
+	ratio := v2.V2Ratio(strFlag(cmd, "ratio"))
+
+	req, err := v2.BuildV2Request(v2.V2BuildInputOptions{
+		Prompt:          prompt,
+		Images:          images,
+		ReferenceVideos: referenceVideos,
+		ReferenceAudios: referenceAudios,
+		Duration:        intFlag(cmd, "duration"),
+		Ratio:           ratio,
+		CallbackURL:     strFlag(cmd, "callback-url"),
+	})
+	if err != nil {
+		return wrapV2InputError(err)
+	}
+
+	cfg, err := resolveConfig(cmd)
+	if err != nil {
+		return err
+	}
+	if cfg.DryRun {
+		out, _ := json.MarshalIndent(map[string]any{"request": req}, "", "  ")
+		fmt.Fprintln(os.Stdout, string(out))
+		return nil
+	}
+
+	url := strings.TrimRight(cfg.BaseURL, "/") + "/v2/video_generation"
+	client := httpclient.New(cfg)
+	var resp v2.V2Response
+	if err := client.RequestJSON(ctx, cfg, httpclient.RequestOptions{
+		URL: url, Method: http.MethodPost, Body: req,
+	}, &resp); err != nil {
+		return err
+	}
+	taskID := resp.TaskID
+
+	if !cfg.Quiet {
+		fmt.Fprintf(os.Stderr, "[Model: %s]\n", model)
+	}
+
+	if boolFlag(cmd, "no-wait") || cfg.Async {
+		fmt.Println(taskID)
+		return nil
+	}
+
+	pollInterval := intFlag(cmd, "poll-interval")
+	if pollInterval <= 0 {
+		pollInterval = 5
+	}
+
+	v2TaskURL := strings.TrimRight(cfg.BaseURL, "/") + "/v2/query/video_generation/" + taskID
+	task, err := pollV2UntilDone(ctx, cfg, v2TaskURL, pollInterval)
+	if err != nil {
+		return err
+	}
+
+	if task.Status != "succeeded" {
+		reason := "no reason supplied"
+		if task.Error != nil {
+			reason = task.Error.Code + ": " + task.Error.Message
+		}
+		return errs.New(errs.General,
+			fmt.Sprintf("task %s ended with status %q (%s)", taskID, task.Status, reason))
+	}
+
+	downloadURL := ""
+	if task.Content != nil {
+		downloadURL = task.Content.URL
+	}
+	if downloadURL == "" {
+		return errs.New(errs.General,
+			"task succeeded but no content URL was returned")
+	}
+
+	if download := strFlag(cmd, "download"); download != "" {
+		size, err := downloadFileTo(downloadURL, download)
+		if err != nil {
+			return err
+		}
+		if cfg.Quiet {
+			fmt.Println(download)
+		} else {
+			fmt.Printf("Saved: %s (%d bytes)\n", download, size)
+		}
+		return nil
+	}
+
+	destDir := filepath.Join(os.TempDir(), "mmx-video")
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return errs.New(errs.General,
+			fmt.Sprintf("create tmp dir: %v", err))
+	}
+	destPath := filepath.Join(destDir, fmt.Sprintf("%s.mp4", taskID))
+	if _, err := downloadFileTo(downloadURL, destPath); err != nil {
+		return err
+	}
+	fmt.Println(destPath)
+	return nil
+}
+
+// wrapV2InputError converts a *v2.V2InputError into a Usage-tier errs.CLIError
+// so the user's input error surfaces with the right exit code.
+func wrapV2InputError(err error) error {
+	var inputErr *v2.V2InputError
+	if errorsAs(err, &inputErr) {
+		return errs.New(errs.Usage, inputErr.Message)
+	}
+	return err
+}
+
+// errorsAs is a thin wrapper so we don't need to import errors elsewhere.
+func errorsAs(err error, target any) bool {
+	return errorsAsImpl(err, target)
+}
+
+// errorsAsImpl is provided via errors.As — we inline the alias to keep
+// the file imports tidy.
+func errorsAsImpl(err error, target any) bool {
+	type asInterface interface{ As(any) bool }
+	if a, ok := err.(asInterface); ok {
+		return a.As(target)
+	}
+	return false
+}
+
+// pollV2UntilDone polls the V2 task endpoint until the task reaches a
+// terminal state. Returns the final task so callers can read
+// content / error / usage.
+func pollV2UntilDone(ctx context.Context, cfg *config.Resolved, url string, intervalSec int) (*v2.V2Task, error) {
+	client := &http.Client{Timeout: time.Duration(cfg.Timeout) * time.Second}
+	ticker := time.NewTicker(time.Duration(intervalSec) * time.Second)
+	defer ticker.Stop()
+
+	tok, _, err := cfg.CredentialToken()
+	if err != nil {
+		return nil, err
+	}
+
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, errs.New(errs.Network, fmt.Sprintf("build task request: %v", err))
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+
+		res, err := client.Do(req)
+		if err != nil {
+			return nil, errs.New(errs.Network, fmt.Sprintf("poll task: %v", err))
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			return nil, errs.New(errs.Network,
+				fmt.Sprintf("poll task returned HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(body))))
+		}
+		var resp v2.V2TaskResponse
+		if err := json.Unmarshal(body, &resp); err != nil {
+			return nil, errs.New(errs.General, fmt.Sprintf("decode task response: %v", err))
+		}
+		switch resp.Task.Status {
+		case "succeeded", "failed", "cancelled", "expired":
+			return &resp.Task, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errs.New(errs.Timeout, "video task polling cancelled")
+		case <-ticker.C:
+		}
+	}
+}
+
 // pollUntilDone repeatedly GETs the task endpoint until status reaches
 // Success or Failure. Honours ctx cancellation.
 func pollUntilDone(ctx context.Context, cfg *config.Resolved, url string, intervalSec int) (*videoTask, error) {
@@ -400,9 +660,19 @@ func runTaskGet(ctx context.Context, cmd *cobra.Command) error {
 		fmt.Printf("Would query task: %s\n", taskID)
 		return nil
 	}
+
+	// V2 (MiniMax-H3) uses a path-style URL: /v2/query/video_generation/<id>.
+	if v2.IsV2Model(strFlag(cmd, "model")) {
+		u := strings.TrimRight(cfg.BaseURL, "/") + "/v2/query/video_generation/" + taskID
+		return queryV2Task(ctx, cfg, u, cfg.Output, cfg.Quiet)
+	}
+
 	u := fmt.Sprintf("%s/v1/query/video_generation?task_id=%s",
 		strings.TrimRight(cfg.BaseURL, "/"), queryEscape(taskID))
+	return queryV1Task(ctx, cfg, u, cfg.Output, cfg.Quiet)
+}
 
+func queryV1Task(ctx context.Context, cfg *config.Resolved, u, output string, quiet bool) error {
 	client := &http.Client{Timeout: time.Duration(cfg.Timeout) * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -427,13 +697,13 @@ func runTaskGet(ctx context.Context, cmd *cobra.Command) error {
 	if err := json.Unmarshal(body, &t); err != nil {
 		return errs.New(errs.General, fmt.Sprintf("decode: %v", err))
 	}
-	switch cfg.Output {
+	switch output {
 	case "json":
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(t)
 	default:
-		if cfg.Quiet {
+		if quiet {
 			fmt.Println(t.Status)
 			return nil
 		}
@@ -444,6 +714,59 @@ func runTaskGet(ctx context.Context, cmd *cobra.Command) error {
 		}
 		if t.VideoWidth > 0 {
 			fmt.Printf("video size:   %dx%d\n", t.VideoWidth, t.VideoHeight)
+		}
+		return nil
+	}
+}
+
+func queryV2Task(ctx context.Context, cfg *config.Resolved, u, output string, quiet bool) error {
+	client := &http.Client{Timeout: time.Duration(cfg.Timeout) * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	if tok, _, err := cfg.CredentialToken(); err == nil {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return errs.New(httpStatusToExit(res.StatusCode),
+			fmt.Sprintf("HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(body)))).
+			WithHint("URL: " + u)
+	}
+	var resp v2.V2TaskResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return errs.New(errs.General, fmt.Sprintf("decode: %v", err))
+	}
+	switch output {
+	case "json":
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(resp.Task)
+	default:
+		if quiet {
+			fmt.Println(resp.Task.Status)
+			return nil
+		}
+		fmt.Printf("task_id:      %s\n", resp.Task.ID)
+		fmt.Printf("model:        %s\n", resp.Task.Model)
+		fmt.Printf("status:       %s\n", resp.Task.Status)
+		if resp.Task.Resolution != "" {
+			fmt.Printf("resolution:   %s\n", resp.Task.Resolution)
+		}
+		if resp.Task.Duration > 0 {
+			fmt.Printf("duration:     %ds\n", resp.Task.Duration)
+		}
+		if resp.Task.Ratio != "" {
+			fmt.Printf("ratio:        %s\n", resp.Task.Ratio)
+		}
+		if resp.Task.Content != nil && resp.Task.Content.URL != "" {
+			fmt.Printf("content_url:  %s\n", resp.Task.Content.URL)
 		}
 		return nil
 	}
@@ -620,4 +943,14 @@ func boolFlag(cmd *cobra.Command, name string) bool {
 		return v
 	}
 	return false
+}
+
+func sliceFlag(cmd *cobra.Command, name string) []string {
+	if cmd == nil {
+		return nil
+	}
+	if v, err := cmd.Flags().GetStringSlice(name); err == nil {
+		return v
+	}
+	return nil
 }
