@@ -246,3 +246,4 @@ func writeFakeConfig(t *testing.T, dir, apiKey string) string {
 
 // silence "imported and not used" if bytes is dropped in the future.
 var _ = bytes.NewBuffer
+

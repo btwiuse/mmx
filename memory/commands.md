@@ -28,9 +28,13 @@ Updated whenever a command's status changes.
   `--message` (repeatable, with optional `role:` prefix), `--messages-file`
   (or `-` for stdin), `--system`, `--model`, `--max-tokens`,
   `--temperature`, `--top-p`, `--stream`, `--tool`, `--output`, `--quiet`.
-  `x-api-key` auth style. `text repl` — stub. **Status:** chat
-  implemented, repl pending (interactive loop is out of scope for the
-  initial port).
+  `x-api-key` auth style. **Status:** implemented.
+* `text repl` — plain REPL. Uses `bufio.Scanner` on stdin
+  (line-buffered canonical mode) for one line at a time; no raw-mode
+  line editing. Slash commands: `/exit`, `/clear`, `/system`,
+  `/model`, `/save <path>`, `/history`, `/help`. Each turn streams
+  `/anthropic/v1/messages` via `streamReplOnce`; the assistant text
+  is appended to history for the next turn. **Status:** implemented.
 
 ## speech (`mmx/cmd/speech/speech.go`)
 

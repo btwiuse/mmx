@@ -68,6 +68,10 @@ func newReplCmd() *cobra.Command {
 		Short: "Start an interactive multi-turn chat session",
 		Long: `Start an interactive multi-turn chat session.
 
+Reads one line at a time from stdin via bufio.Scanner (no raw-mode line
+editing — backspace and history navigation aren't bound to keys the way
+they would be in a TTY-raw REPL; just delete, retype, and hit Enter).
+
 Slash commands:
   /exit    Exit the conversation
   /clear   Clear conversation history (keeps system prompt)
@@ -83,20 +87,15 @@ Examples:
   mmx text repl --temperature 0.7 --max-tokens 8192`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return replNotImplemented()
+			return runRepl(cmd.Context(), cmd)
 		},
 	}
-	c.Flags().String("model", "MiniMax-M3", "Model ID")
+	c.Flags().String("model", "", "Model ID (default: MiniMax-M3, or default_text_model from config)")
 	c.Flags().String("system", "", "System prompt")
 	c.Flags().Int("max-tokens", 4096, "Maximum tokens per response")
 	c.Flags().Float64("temperature", 0, "Sampling temperature (0.0, 1.0]")
 	c.Flags().Float64("top-p", 0, "Nucleus sampling threshold")
 	return c
-}
-
-func replNotImplemented() error {
-	return errs.New(errs.Usage,
-		"text repl is not yet implemented in the Go port. Use text chat for now.")
 }
 
 // ── chat ──────────────────────────────────────────────────────────────────
@@ -451,6 +450,299 @@ func runStreamChat(ctx context.Context, client *httpclient.Client, cfg *config.R
 	}
 	fmt.Println()
 	return nil
+}
+
+// ── repl ──────────────────────────────────────────────────────────────────
+
+// replState is the per-session mutable state of an REPL. Exposed for tests.
+type replState struct {
+	messages    []chatMessage
+	system      string
+	model       string
+	maxTokens   int
+	temperature float64
+	topP        float64
+}
+
+func newReplState(cmd *cobra.Command, cfg *config.Resolved) *replState {
+	model := strFlag(cmd, "model")
+	if model == "" {
+		model = cfg.DefaultTextModel
+	}
+	if model == "" {
+		model = "MiniMax-M3"
+	}
+	temperature := floatFlag(cmd, "temperature")
+	topP := floatFlag(cmd, "top-p")
+	return &replState{
+		system:      strFlag(cmd, "system"),
+		model:       model,
+		maxTokens:   intFlag(cmd, "max-tokens"),
+		temperature: temperature,
+		topP:        topP,
+	}
+}
+
+// runRepl drives an interactive chat loop. It reads one line at a time
+// from stdin via bufio.Scanner — no raw-mode line editing, just plain
+// terminal line-buffered input. Slash commands (/exit, /clear, /system,
+// /model, /save, /help, /history) work; everything else becomes a
+// user message that we send to /anthropic/v1/messages with streaming on.
+//
+// History navigation and inline editing would require a raw-mode line
+// editor; that's a follow-up. The simple version lets users delete+retype,
+// which is the minimum viable REPL.
+func runRepl(ctx context.Context, cmd *cobra.Command) error {
+	cfg, err := resolveChatConfig(cmd)
+	if err != nil {
+		return err
+	}
+	if !cfg.HasCredential() {
+		return errs.New(errs.Auth,
+			"no credentials configured; run `mmx auth login` first")
+	}
+	if cfg.DryRun {
+		fmt.Println("Would start a chat REPL.")
+		return nil
+	}
+
+	state := newReplState(cmd, cfg)
+	client := httpclient.New(cfg)
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+
+	fmt.Println()
+	fmt.Printf("MiniMax Chat REPL\n")
+	fmt.Printf("Model:   %s\n", state.model)
+	if state.system != "" {
+		preview := state.system
+		if len(preview) > 80 {
+			preview = preview[:80] + "..."
+		}
+		fmt.Printf("System:  %s\n", preview)
+	}
+	fmt.Printf("Type / for commands, /exit to quit.\n")
+	fmt.Println()
+
+	for {
+		fmt.Print("> ")
+		if !scanner.Scan() {
+			// EOF or error — exit cleanly.
+			fmt.Println()
+			return scanner.Err()
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+
+		if strings.HasPrefix(line, "/") {
+			exit, err := handleReplSlash(state, scanner, line)
+			if err != nil {
+				return err
+			}
+			if exit {
+				fmt.Println("Goodbye!")
+				return nil
+			}
+			continue
+		}
+
+		state.messages = append(state.messages, chatMessage{Role: "user", Content: line})
+
+		body := chatRequest{
+			Model:     state.model,
+			Messages:  state.messages,
+			MaxTokens: state.maxTokens,
+			Stream:    true,
+		}
+		if state.system != "" {
+			body.System = state.system
+		}
+		if state.temperature > 0 {
+			t := state.temperature
+			body.Temperature = &t
+		}
+		if state.topP > 0 {
+			p := state.topP
+			body.TopP = &p
+		}
+
+		text, err := streamReplOnce(ctx, client, cfg, body)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[error] %v\n", err)
+			continue
+		}
+		if text == "" {
+			fmt.Println("[empty response]")
+			continue
+		}
+		state.messages = append(state.messages, chatMessage{Role: "assistant", Content: text})
+		fmt.Println() // newline after the streamed response
+	}
+}
+
+// streamReplOnce streams one completion from the chat API. Used by the
+// REPL loop. The output is mirrored onto stdout and the concatenated
+// text is returned so the REPL can persist it as the assistant message.
+func streamReplOnce(ctx context.Context, client *httpclient.Client, cfg *config.Resolved, body chatRequest) (string, error) {
+	url := strings.TrimRight(cfg.BaseURL, "/") + "/anthropic/v1/messages"
+	res, err := client.Do(ctx, cfg, httpclient.RequestOptions{
+		URL:       url,
+		Method:    http.MethodPost,
+		Body:      body,
+		AuthStyle: "x-api-key",
+	})
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		return "", errs.New(httpStatusToExit(res.StatusCode),
+			fmt.Sprintf("API returned HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(body)))).
+			WithHint("URL: " + url)
+	}
+	ct := res.Header.Get("Content-Type")
+	if !strings.Contains(ct, "event-stream") && !strings.Contains(ct, "stream") {
+		return "", errs.New(errs.General,
+			fmt.Sprintf("Expected SSE stream but got content-type %q. Server may be experiencing issues.", ct))
+	}
+
+	var collected strings.Builder
+	streamScanner := bufio.NewScanner(res.Body)
+	streamScanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for streamScanner.Scan() {
+		raw := streamScanner.Bytes()
+		if len(raw) == 0 {
+			continue
+		}
+		if !bytes.HasPrefix(raw, []byte("data:")) {
+			continue
+		}
+		payload := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte("data:")))
+		if bytes.Equal(payload, []byte("[DONE]")) {
+			break
+		}
+		var evt streamEvent
+		if err := json.Unmarshal(payload, &evt); err != nil {
+			fmt.Fprintf(os.Stderr, "\n[warning] failed to parse stream chunk: %v\n", err)
+			continue
+		}
+		if evt.Type == "content_block_delta" && evt.Delta != nil && evt.Delta.Type == "text_delta" {
+			collected.WriteString(evt.Delta.Text)
+			fmt.Print(evt.Delta.Text)
+		}
+	}
+	if err := streamScanner.Err(); err != nil {
+		return collected.String(), errs.New(errs.Network, fmt.Sprintf("read stream: %v", err))
+	}
+	return collected.String(), nil
+}
+
+// handleReplSlash routes a slash-command. Returns true if the user asked
+// to exit. Errors are non-fatal — we print them and continue the loop.
+func handleReplSlash(state *replState, scanner *bufio.Scanner, line string) (bool, error) {
+	parts := strings.SplitN(strings.TrimSpace(line), " ", 2)
+	cmd := parts[0]
+	arg := ""
+	if len(parts) > 1 {
+		arg = strings.TrimSpace(parts[1])
+	}
+	switch cmd {
+	case "/exit", "/quit":
+		return true, nil
+
+	case "/help":
+		fmt.Println("Slash commands:")
+		fmt.Println("  /exit    Exit the conversation")
+		fmt.Println("  /clear   Clear conversation history (keeps system prompt)")
+		fmt.Println("  /system  Show or set the system prompt (Usage: /system [new prompt])")
+		fmt.Println("  /model   Show or set the model (Usage: /model [model-id])")
+		fmt.Println("  /save    Save conversation to a JSON file (Usage: /save <path>)")
+		fmt.Println("  /history Show conversation messages with content preview")
+		return false, nil
+
+	case "/clear":
+		state.messages = nil
+		fmt.Println("Conversation cleared.")
+		return false, nil
+
+	case "/system":
+		if arg != "" {
+			state.system = arg
+			fmt.Println("System prompt set.")
+		} else if state.system != "" {
+			fmt.Printf("System prompt:\n%s\n", state.system)
+		} else {
+			fmt.Println("No system prompt set.")
+		}
+		return false, nil
+
+	case "/model":
+		if arg != "" {
+			state.model = arg
+			fmt.Printf("Model set to: %s\n", state.model)
+		} else {
+			fmt.Printf("Current model: %s\n", state.model)
+		}
+		return false, nil
+
+	case "/history":
+		if len(state.messages) == 0 {
+			fmt.Println("No messages in conversation.")
+			return false, nil
+		}
+		for i, m := range state.messages {
+			role := m.Role
+			preview := m.Content
+			if len(preview) > 120 {
+				preview = preview[:120] + "..."
+			}
+			oneline := strings.ReplaceAll(preview, "\n", "↵")
+			fmt.Printf("  %2d %-9s %s\n", i+1, role, oneline)
+		}
+		fmt.Printf("-- %d messages --\n", len(state.messages))
+		return false, nil
+
+	case "/save":
+		if arg == "" {
+			fmt.Println("Usage: /save <file-path>")
+			return false, nil
+		}
+		if err := saveConversation(arg, state); err != nil {
+			fmt.Fprintf(os.Stderr, "[error] failed to save conversation: %v\n", err)
+		} else {
+			fmt.Printf("Conversation saved to %s (%d messages)\n", arg, len(state.messages))
+		}
+		return false, nil
+	}
+
+	if strings.HasPrefix(cmd, "/") {
+		fmt.Printf("Unknown command: %s. Type /help for the list.\n", cmd)
+	}
+	return false, nil
+}
+
+// saveConversation writes the REPL transcript to a JSON file. Mirrors
+// /save in the upstream REPL.
+func saveConversation(path string, state *replState) error {
+	type msg struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	out := []msg{}
+	if state.system != "" {
+		out = append(out, msg{Role: "system", Content: state.system})
+	}
+	for _, m := range state.messages {
+		out = append(out, msg{Role: m.Role, Content: m.Content})
+	}
+	data, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────
