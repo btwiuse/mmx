@@ -45,14 +45,19 @@ resources mostly consume the same `Config` object.
 - [x] Unit tests for `config` package and `auth` status/logout branches
 - [ ] Implement `auth refresh` (depends on OAuth device flow)
 
-## Phase 2 — quota show
+## Phase 2 — quota show ✅ done
 
 Smoke-test for `httpclient` + first end-to-end quota path.
 
-- [ ] Port `AccountBalanceResponse` / `QuotaModelRemain` types
-- [ ] Port quota endpoint URL builders (`/v1/token_plan/remains`,
+- [x] Port `AccountBalanceResponse` / `QuotaModelRemain` types
+- [x] Port quota endpoint URL builders (`/v1/token_plan/remains`,
       `/account/query_balance`)
-- [ ] Port `renderUsage` (balance summary + JSON mode)
+- [x] Port `renderUsage` (balance summary + JSON mode). Text renderer is a
+      clean plain table (skipping upstream's ANSI colors for now).
+- [x] Live-tested: text, --output json, --quiet. Numbers match upstream.
+- [x] Unit tests in `mmx/internal/quota` (sort order, boost math, edge
+      cases) and `mmx/cmd/quota` (no-credentials path, base URL
+      precedence).
 - [ ] Tests: hit live API with the real key (configurable test endpoint)
 
 ## Phase 3 — auth login OAuth + refresh

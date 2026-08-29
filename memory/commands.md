@@ -42,10 +42,15 @@ Updated whenever a command's status changes.
 
 * `vision describe` — stub. **Status:** stub.
 
-## quota (`mmx/cmd/quota/quota.go`)
+## quota (`mmx/cmd/quota/quota.go`, `mmx/internal/quota`)
 
-* `quota show` — stub. **Status:** stub (next phase; needs the same
-  httpclient wiring the auth probe uses).
+* `quota show` — fetches `/v1/token_plan/remains` (Token Plan keys) or
+  `/account/query_balance` (sk-api-… keys). Three modes:
+    * text   — plain table per model, sorted alphabetically
+    * json   — full upstream payload (model_remains + base_resp)
+    * quiet  — tab-separated `name<TAB>used<TAB>total<TAB>pct`
+  Honors `--quiet`, `--output`, `--dry-run`. Errors when no credentials
+  are configured. **Status:** implemented.
 
 ## config (`mmx/cmd/config/config.go`)
 
