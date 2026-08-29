@@ -48,7 +48,13 @@ Updated whenever a command's status changes.
 
 ## image (`mmx/cmd/image/image.go`)
 
-* `image generate` — stub. **Status:** stub.
+* `image generate` — posts to `/v1/image_generation`. Honors `--prompt`,
+  `--aspect-ratio`, `--n`, `--seed`, `--width`/`--height` (with the 512..2048
+  + multiple-of-8 rules), `--prompt-optimizer`, `--aigc-watermark`,
+  `--subject-ref`, `--response-format {url,base64}`, `--out`,
+  `--out-dir`, `--out-prefix`. Downloads URL payloads; decodes base64
+  payloads. `--out` is mutually exclusive with `--n > 1`. **Status:**
+  implemented.
 
 ## video (`mmx/cmd/video/video.go`)
 
