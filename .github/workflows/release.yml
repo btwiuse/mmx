@@ -1,0 +1,149 @@
+name: release
+
+# Builds mmx for all supported OS/arch combinations and uploads them to
+# a GitHub release whenever a tag (matching v*) is pushed.
+#
+# The artifact filenames match what github.com/creativeprojects/go-selfupdate
+# discovers in its default Config.GetSuffixes() lookup:
+#   mmx_<version>_<os>_<arch>.tar.gz   (linux/darwin)
+#   mmx_<version>_<os>_<arch>.zip     (windows)
+# We also emit checksums.txt for the library's ChecksumValidator.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write   # so we can create the GitHub release and upload assets
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./... -count=1
+
+  build:
+    name: build (${{ matrix.os }}/${{ matrix.arch }})
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+          - os: linux
+            arch: arm64
+          - os: darwin
+            arch: amd64
+          - os: darwin
+            arch: arm64
+          - os: windows
+            arch: amd64
+          - os: windows
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: Compute version
+        id: version
+        run: |
+          VER=${GITHUB_REF_NAME#v}
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eux
+          mkdir -p bin
+          if [ "$GOOS" = "windows" ]; then
+            out="bin/mmx.exe"
+          else
+            out="bin/mmx"
+          fi
+          go build -trimpath \
+            -ldflags="-s -w -X github.com/btwiuse/mmx/mmx/internal/version.Version=${VERSION}" \
+            -o "$out" ./cmd/mmx
+          chmod +x "$out" || true
+
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eux
+          name="mmx_${VERSION}_${{ matrix.os }}_${{ matrix.arch }}"
+          staging="$(mktemp -d)/${name}"
+          mkdir -p "$staging" dist
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            cp bin/mmx.exe "$staging/mmx.exe"
+            (cd "$(dirname "$staging")" && zip -qr "$name.zip" "$name")
+            cp "$name.zip" "dist/${name}.zip"
+          else
+            cp bin/mmx "$staging/mmx"
+            (cd "$(dirname "$staging")" && tar -czf "$name.tar.gz" "$name")
+            cp "$name.tar.gz" "dist/${name}.tar.gz"
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mmx_${{ matrix.os }}_${{ matrix.arch }}
+          path: dist/*
+
+  publish:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Collect checksums
+        run: |
+          cd dist
+          sha256sum -- * > checksums.txt
+          cat checksums.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/mmx_*/
+            dist/checksums.txt

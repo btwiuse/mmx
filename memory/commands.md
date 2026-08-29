@@ -110,12 +110,22 @@ Updated whenever a command's status changes.
 
 ## update (`mmx/cmd/update/update.go`)
 
-* `update` — informational-only; prints the recommended paths
-  (`go install github.com/btwiuse/mmx/cmd/mmx@latest` and rebuild-from-checkout).
-  No self-update yet. **Status:** implemented (no self-update).
+* `update` — self-update via github.com/creativeprojects/go-selfupdate.
+  Hits `https://api.github.com/repos/btwiuse/mmx/releases/latest`, prompts a
+  new `Updater`, then calls `updater.UpdateSelf(ctx, current, repo)` which
+  downloads the right asset for the running OS/arch and replaces the
+  binary in-place. Token priority: `MMX_GITHUB_TOKEN` > `GITHUB_TOKEN` >
+  `GH_TOKEN` > anonymous. Honors `--check` (dry-run), `--version v1.0.23`
+  (pin to a specific build), and `--force` (reinstall even when already
+  on the latest). The matching artifact filenames
+  (`mmx_<v>_<os>_<arch>.tar.gz` and `.zip`) are produced by the release
+  workflow at `.github/workflows/release.yml`. **Status:** implemented.
 
 ## Internal helpers shipped so far
 
+* `mmx/internal/version` — `Version` constant; set at build-time via
+  `-ldflags "-X github.com/btwiuse/mmx/mmx/internal/version.Version=..."`
+  (CI release pipeline wires this).
 * `mmx/internal/errs` — `CLIError`, `ExitCode`, `WithHint`.
 * `mmx/internal/config` — `File`, `OAuthCredentials`, `LoadFile`,
   `WriteFile` (atomic with EXDEV fallback), `MaskToken`, `RandomHex`,

@@ -1,0 +1,42 @@
+name: test
+
+# PR-time CI: runs the full test suite, vets for static errors, and
+# sanity-checks that the binary still builds end-to-end. Release
+# artifacts are produced by a separate workflow (release.yml).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: go test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build -o bin/mmx ./cmd/mmx
+
+      - name: Smoke
+        run: |
+          ./bin/mmx --help >/dev/null
+          ./bin/mmx --version
+          ./bin/mmx text repl --help >/dev/null
+
+      - name: Test
+        run: go test ./... -count=1
