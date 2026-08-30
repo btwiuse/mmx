@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/httpclient"
@@ -22,8 +23,9 @@ import (
 // NewCmd returns the `mmx image` resource command with subcommands.
 func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "image",
-		Short: "Image generation (generate)",
+		Use:               "image",
+		Short:             "Image generation (generate)",
+		PersistentPreRunE: cmdhelpers.AuthPreRun("image"),
 	}
 	cmd.AddCommand(newGenerateCmd())
 	return cmd

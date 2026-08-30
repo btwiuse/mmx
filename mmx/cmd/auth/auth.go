@@ -136,13 +136,21 @@ func runStatus(cmd *cobra.Command) error {
 	report := buildStatusReport(cfg)
 
 	if cfg.Output == "json" {
+		// JSON output mode: signal the empty state via the standard
+		// {error:{code,message,hint}} envelope so consumers can
+		// distinguish "not logged in" from a successful empty read.
+		if report.Method == "none" {
+			return errs.New(errs.Auth, "no credentials configured; run `mmx auth login` first").
+				WithHint("mmx auth login              Choose MiniMax OAuth (Global/China) or paste an API key\n  mmx auth login --api-key    Save an API key directly")
+		}
 		return json.NewEncoder(os.Stdout).Encode(report)
 	}
 	if report.Method == "none" {
-		fmt.Fprintln(os.Stderr, "Not logged in.")
-		fmt.Fprintln(os.Stderr, "  mmx auth login              Choose MiniMax OAuth (Global/China) or paste an API key")
-		fmt.Fprintln(os.Stderr, "  mmx auth login --api-key    Save an API key directly")
-		return nil // friendly hint, not an error
+		// Text mode: return the error so fang renders its ERROR box
+		// and we exit 3 (errs.Auth). Avoids duplicating the message
+		// to stderr ourselves.
+		return errs.New(errs.Auth, "no credentials configured; run `mmx auth login` first").
+			WithHint("mmx auth login              Choose MiniMax OAuth (Global/China) or paste an API key\n  mmx auth login --api-key    Save an API key directly")
 	}
 	fmt.Printf("Method:        %s\n", report.Method)
 	if report.Source != "" {
@@ -218,9 +226,23 @@ func runLogin(ctx context.Context, cmd *cobra.Command) error {
 		return persistAPIKey(ctx, apiKey, region)
 	}
 
-	// No --api-key → fall through to OAuth device flow. Honor --region
-	// when set (recommended in non-interactive/CI use); otherwise default
-	// to global so the device-code login is immediately runnable.
+	// No --api-key → fall through to OAuth device flow. The flow opens
+	// a browser and waits for the user, which is incompatible with
+	// --non-interactive / CI usage. Match upstream mmx-cli (which
+	// throws ExitCode.USAGE here) so scripts fail fast instead of
+	// hanging on a browser launch.
+	nonInteractive, _ := cmd.Flags().GetBool("non-interactive")
+	if nonInteractive {
+		return errs.New(errs.Usage,
+			"--api-key is required in non-interactive mode.").
+			WithHint("mmx auth login --api-key sk-xxxxx")
+	}
+	_ = recommend // accepted for CLI parity, current implementation has
+	// no menu so the flag is a no-op the same way it is when both --api-key
+	// and --region are absent.
+
+	// No --region + interactive → default to global so the device-code
+	// login is immediately runnable. Honour --region when explicit.
 	chosenRegion := config.RegionGlobal
 	if region != "" {
 		chosenRegion = config.Region(region)
@@ -228,9 +250,6 @@ func runLogin(ctx context.Context, cmd *cobra.Command) error {
 			return err
 		}
 	}
-	_ = recommend // accepted for CLI parity, current implementation has
-	// no menu so the flag is a no-op the same way it is when both --api-key
-	// and --region are absent.
 
 	creds, err := internalauth.DeviceCodeLogin(ctx, chosenRegion, os.Stderr)
 	if err != nil {

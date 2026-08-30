@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/httpclient"
@@ -25,8 +26,9 @@ import (
 // NewCmd returns the `mmx speech` resource command with subcommands.
 func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "speech",
-		Short: "Speech synthesis (synthesize, voices)",
+		Use:               "speech",
+		Short:             "Speech synthesis (synthesize, generate, voices)",
+		PersistentPreRunE: cmdhelpers.AuthPreRun("speech"),
 	}
 	cmd.AddCommand(newSynthesizeCmd())
 	cmd.AddCommand(newVoicesCmd())
@@ -35,8 +37,9 @@ func NewCmd() *cobra.Command {
 
 func newSynthesizeCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "synthesize",
-		Short: "Synchronous TTS, up to 10k chars (speech-2.8-hd / 2.6 / 02)",
+		Use:     "synthesize",
+		Aliases: []string{"generate"},
+		Short:   "Synchronous TTS, up to 10k chars (speech-2.8-hd / 2.6 / 02)",
 		Long: `Synchronous TTS, up to 10k chars (speech-2.8-hd / 2.6 / 02).
 
 Examples:

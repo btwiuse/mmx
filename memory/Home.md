@@ -16,6 +16,8 @@ is loaded into every working session.
 
 * [Lessons & gotchas](lessons.md)
 * [Implementation log per command](commands.md)
+* [Behavior diff vs JS mmx-cli](behavior-diff.md)
+* [WASM compatibility audit](wasm-compat.md)
 
 ## Rules
 

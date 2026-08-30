@@ -6,10 +6,15 @@
 package mmx
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"charm.land/fang/v2"
 
 	"github.com/btwiuse/mmx/mmx/cmd/auth"
 	"github.com/btwiuse/mmx/mmx/cmd/config"
@@ -22,7 +27,9 @@ import (
 	"github.com/btwiuse/mmx/mmx/cmd/update"
 	"github.com/btwiuse/mmx/mmx/cmd/video"
 	"github.com/btwiuse/mmx/mmx/cmd/vision"
+	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/options"
+	"github.com/btwiuse/mmx/mmx/internal/output"
 )
 
 // Version matches CLI_VERSION in mmx-cli/src/version.ts. It's a `var`
@@ -58,6 +65,15 @@ manage files; query quota; configure auth and regions.`,
 	root.AddCommand(file.NewCmd())
 	root.AddCommand(update.NewCmd())
 
+	// Auto-forward single-child resources (e.g. `mmx quota` → `mmx
+	// quota show`, `mmx image` → `mmx image generate`). Mirrors
+	// js/src/registry.ts:94. Without this, those commands would
+	// either show help (exit 0) or hit a "missing subcommand" error
+	// instead of triggering the auth check / API call.
+	for _, sub := range root.Commands() {
+		autoForwardSingleChild(sub)
+	}
+
 	// Attach the upstream GLOBAL_OPTIONS as persistent flags on the root.
 	// Cobra propagates persistent flags downward automatically, so every
 	// subcommand accepts --api-key, --region, etc. without any extra wiring.
@@ -65,7 +81,166 @@ manage files; query quota; configure auth and regions.`,
 		bindGlobalFlag(root, def)
 	}
 
+	// Allow unknown flags so we match JS's lenient parser. JS treats
+	// `--bogus` as a no-op rather than a hard error; with this
+	// whitelist set, cobra does the same — the auth check still
+	// fires later and the user sees the no-creds / API error rather
+	// than a flag-parsing error.
+	setLenient := func(fs *pflag.FlagSet) {
+		fs.ParseErrorsWhitelist.UnknownFlags = true
+	}
+	setLenient(root.PersistentFlags())
+	setLenient(root.Flags())
+	// Each leaf has its own flag set; walk the tree and whitelist
+	// every one so leaves inherit lenient parsing.
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		setLenient(c.PersistentFlags())
+		setLenient(c.Flags())
+		for _, ch := range c.Commands() {
+			walk(ch)
+		}
+	}
+	for _, sub := range root.Commands() {
+		walk(sub)
+	}
+
+	// Intercept flag-parsing errors so we can return ExitCode.USAGE
+	// (=2) instead of cobra's default 1. JS throws ExitCode.USAGE for
+	// every flag error.
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		return errs.New(errs.Usage, err.Error())
+	})
+
 	return root
+}
+
+// autoForwardSingleChild wires a resource's RunE so that calling
+// the resource with no subcommand dispatches to its single child.
+// Mirrors the JS single-child forwarding in registry.ts:94.
+//
+// We carry over global-flag values that were explicitly set on the
+// parent invocation (e.g. `--region cn`) so the forwarded child
+// sees the same context. PersistentPreRunE on the child fires
+// normally — that's how `mmx quota` ends up going through the auth
+// check just like `mmx quota show`.
+//
+// Multi-child resources get a "missing subcommand" RunE that returns
+// ExitCode.USAGE so the shell sees exit 2 — matches the JS
+// behaviour of throwing CLIError("Unknown command", ExitCode.USAGE).
+func autoForwardSingleChild(c *cobra.Command) {
+	if c.RunE != nil {
+		return
+	}
+	children := c.Commands()
+	if len(children) == 1 {
+		autoForwardToOnlyChild(c, children[0])
+		return
+	}
+	if len(children) > 1 {
+		c.RunE = func(cmd *cobra.Command, args []string) error {
+			names := make([]string, 0, len(children))
+			for _, ch := range children {
+				names = append(names, ch.Name())
+			}
+			return errs.New(errs.Usage,
+				fmt.Sprintf("Unknown command: mmx %s\n\nAvailable commands: %s",
+					cmd.Name(), strings.Join(names, ", "))).
+				WithHint(fmt.Sprintf("mmx %s --help", cmd.Name()))
+		}
+	}
+}
+
+// autoForwardToOnlyChild is the single-child case: invoke the only
+// child's RunE directly, propagating global flags and any
+// PersistentPreRunE the child has installed (e.g. cmdhelpers.AuthPreRun
+// so the no-credentials check still fires before per-flag validation,
+// matching JS's ensureAuth flow).
+func autoForwardToOnlyChild(c *cobra.Command, child *cobra.Command) {
+	if child.RunE == nil {
+		return
+	}
+	c.RunE = func(cmd *cobra.Command, args []string) error {
+		// Propagate any global flags the user set on the resource
+		// invocation to the child so the forwarded call sees them.
+		cmd.Root().PersistentFlags().VisitAll(func(f *pflag.Flag) {
+			if !f.Changed {
+				return
+			}
+			if child.PersistentFlags().Lookup(f.Name) != nil {
+				return
+			}
+			if child.Flags().Lookup(f.Name) != nil {
+				return
+			}
+			switch f.Value.Type() {
+			case "bool":
+				v, _ := cmd.Root().PersistentFlags().GetBool(f.Name)
+				_ = child.PersistentFlags().Set(f.Name, boolToStr(v))
+			default:
+				v, _ := cmd.Root().PersistentFlags().GetString(f.Name)
+				_ = child.PersistentFlags().Set(f.Name, v)
+			}
+		})
+
+		// Fire the child's PersistentPreRunE chain manually so the
+		// auth check (and any other pre-run hooks) still run. This
+		// mirrors the JS behaviour where ensureAuth fires before
+		// command logic, regardless of whether the user typed the
+		// resource directly or via its subcommand.
+		walk := child
+		for walk != nil {
+			if walk.PersistentPreRunE != nil {
+				if err := walk.PersistentPreRunE(child, args); err != nil {
+					return err
+				}
+			}
+			walk = walk.Parent()
+			if walk == nil || walk == cmd.Root() {
+				break
+			}
+		}
+		// Also fire the root's PersistentPreRunE if set (defensive).
+		if cmd.Root().PersistentPreRunE != nil {
+			if err := cmd.Root().PersistentPreRunE(child, args); err != nil {
+				return err
+			}
+		}
+
+		return child.RunE(child, args)
+	}
+}
+
+// boolToStr renders a bool flag value as the string cobra/pflag's
+// Set expects.
+func boolToStr(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
+}
+
+// Execute runs the cobra tree through fang and returns the exit code
+// the process should report. Callers (cmd/mmx) typically write
+// os.Exit(Execute(ctx)).
+//
+// Errors are rendered as the upstream {error:{code,message,hint}}
+// envelope when --output json is set or stdout is not a TTY.
+// Otherwise fang's styled ERROR box is used. fang's ErrorHandler is
+// responsible for the print; Execute just returns the exit code.
+func Execute(ctx context.Context) int {
+	root := NewRootCommand()
+	err := fang.Execute(ctx, root,
+		fang.WithVersion(Version),
+		fang.WithErrorHandler(jsonAwareErrorHandler(root)),
+	)
+	if err != nil {
+		// Remap cobra's plain-text usage errors (unknown command,
+		// unknown flag, etc.) into *errs.CLIError with Exit=Usage so
+		// the exit code matches upstream mmx-cli (ExitCode.USAGE=2).
+		return int(errs.Code(remapCobraError(err)))
+	}
+	return 0
 }
 
 // bindGlobalFlag adds a single OptionDef as a persistent flag on cmd.
@@ -130,4 +305,65 @@ func splitFlag(flag, desc string) (name, usage string) {
 		}
 	}
 	return name, desc
+}
+
+// jsonAwareErrorHandler returns a fang.ErrorHandler that renders CLI
+// errors as the upstream JSON envelope when --output is json or
+// stdout is piped, and falls back to fang's default (boxed) style
+// otherwise.
+//
+// Errors whose text starts with one of cobra's "usage error"
+// prefixes (unknown command / unknown flag / flag needs an argument
+// / etc.) are remapped to *errs.CLIError with Exit=Usage so the
+// exit code matches upstream mmx-cli (which uses ExitCode.USAGE=2).
+func jsonAwareErrorHandler(root *cobra.Command) fang.ErrorHandler {
+	return func(w io.Writer, styles fang.Styles, err error) {
+		mode := jsonMode(root)
+		mapped := remapCobraError(err)
+		if mode == output.ModeJSON {
+			_ = output.WriteCLIError(w, mode, mapped)
+			return
+		}
+		fang.DefaultErrorHandler(w, styles, mapped)
+	}
+}
+
+// remapCobraError wraps cobra's plain-text usage errors in a
+// *errs.CLIError with Exit=Usage so the shell sees exit code 2
+// instead of the cobra-default 1. Mirrors the JS heuristic of
+// ExitCode.USAGE for parse failures.
+func remapCobraError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := err.(*errs.CLIError); ok {
+		return err
+	}
+	msg := err.Error()
+	for _, prefix := range []string{
+		"unknown command",
+		"unknown flag",
+		"unknown shorthand flag",
+		"flag needs an argument",
+		"invalid argument",
+		"no such flag",
+	} {
+		if strings.HasPrefix(msg, prefix) {
+			return errs.New(errs.Usage, msg)
+		}
+	}
+	return err
+}
+
+// jsonMode returns ModeJSON when --output was set to "json" on any
+// command in the chain or when stdout is not a TTY.
+func jsonMode(root *cobra.Command) output.Mode {
+	if v, err := root.Flags().GetString("output"); err == nil && v == "json" {
+		return output.ModeJSON
+	}
+	fi, _ := os.Stdout.Stat()
+	if fi != nil && (fi.Mode()&os.ModeCharDevice) == 0 {
+		return output.ModeJSON
+	}
+	return output.ModeText
 }

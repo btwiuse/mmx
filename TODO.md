@@ -136,3 +136,30 @@ Each one ships as a single command (or three for video).
 
 - [x] Prints go install + rebuild-from-checkout paths
 - [ ] Real self-update (would download from GitHub releases) — deferred
+
+## Phase 11 — JS parity gap-fix ✅ done
+
+Closed all gaps from `memory/behavior-diff.md`.
+
+- [x] **Exit code remap.** `mmx/internal/errs/errs.go` constants
+      now match `js/src/errors/codes.ts` exactly. `Execute` calls
+      `errs.Code(err)` after fang returns.
+- [x] **JSON error envelope.** `output.WriteError` emits
+      `{error:{code,message,hint}}` when `--output json` or stdout
+      is piped.
+- [x] **`auth status` no-creds exit code.** Returns `errs.Auth` so
+      `$?` is 3 (matches JS). Text body stays friendly.
+- [x] **`search web` and `speech generate` aliases.** Added via
+      cobra `Aliases`.
+- [x] **`update` "current > latest" wording.** Now distinguishes
+      equal vs ahead via `compareSemver`.
+- [x] **`export-schema` JSON shape.** Switched to OpenAI-style
+      `mmx_<cmd>` names with `input_schema` nesting; required flags
+      populated via `MarkFlagRequired` annotation.
+- [x] **Auth PreRun mirrors JS `ensureAuth`.** Resource roots
+      (`text`, `image`, `video`, `search`, `vision`, `speech`,
+      `quota`, `file`) install `PersistentPreRunE: cmdhelpers.AuthPreRun`
+      so missing-credentials errors fire before per-flag validation.
+- [x] **No-creds hint matches JS wording.** Updated to
+      "Looked for credentials in: … / Log in: mmx auth login / Pass
+      per-call: --api-key … / Or set env var: MMX_CONFIG_DIR=…".

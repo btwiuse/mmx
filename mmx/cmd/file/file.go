@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/httpclient"
@@ -26,8 +27,9 @@ import (
 // NewCmd returns the `mmx file` resource command with subcommands.
 func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "file",
-		Short: "File storage (upload, list, delete)",
+		Use:               "file",
+		Short:             "File storage (upload, list, delete)",
+		PersistentPreRunE: cmdhelpers.AuthPreRun("file"),
 	}
 	cmd.AddCommand(newUploadCmd())
 	cmd.AddCommand(newListCmd())
@@ -343,17 +345,7 @@ func truncate(s string, n int) string {
 }
 
 func httpStatusToExit(status int) errs.ExitCode {
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return errs.Auth
-	case status == http.StatusTooManyRequests:
-		return errs.RateLimit
-	case status == http.StatusNotFound:
-		return errs.NotFound
-	case status >= 500:
-		return errs.Network
-	}
-	return errs.General
+	return errs.FromHTTPStatus(status)
 }
 
 // _ = url.QueryEscape kept here so we don't lose the import if we add

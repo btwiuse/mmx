@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/quota"
@@ -19,8 +20,9 @@ import (
 // NewCmd returns the `mmx quota` resource command with subcommands.
 func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "quota",
-		Short: "Usage quotas (show)",
+		Use:               "quota",
+		Short:             "Usage quotas (show)",
+		PersistentPreRunE: cmdhelpers.AuthPreRun("quota"),
 	}
 	cmd.AddCommand(newShowCmd())
 	return cmd

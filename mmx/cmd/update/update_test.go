@@ -79,3 +79,31 @@ func TestGreaterOrEqual(t *testing.T) {
 		})
 	}
 }
+
+func TestCompareSemver(t *testing.T) {
+	cases := []struct {
+		name        string
+		a, b        string
+		wantCmp     int
+		wantOK      bool
+	}{
+		{"eq", "v1.0.0", "v1.0.0", 0, true},
+		{"less", "v1.0.0", "v1.0.1", -1, true},
+		{"greater", "v1.0.1", "v1.0.0", 1, true},
+		{"garbage", "garbage", "v1.0.0", 0, false},
+		// Real-world regression: a local build tagged 1.0.22 must
+		// report cmp=1 against a stray 0.1.0 published tag.
+		{"local-ahead", "v1.0.22", "v0.1.0", 1, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cmp, ok := compareSemver(c.a, c.b)
+			if ok != c.wantOK {
+				t.Errorf("ok = %v, want %v", ok, c.wantOK)
+			}
+			if ok && cmp != c.wantCmp {
+				t.Errorf("cmp = %d, want %d", cmp, c.wantCmp)
+			}
+		})
+	}
+}

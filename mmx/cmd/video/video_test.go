@@ -73,11 +73,11 @@ func TestRunGenerateRequiresPrompt(t *testing.T) {
 
 func TestHttpStatusToExit(t *testing.T) {
 	cases := map[int]int{
-		http.StatusUnauthorized: 2, // errs.Auth
-		http.StatusNotFound:     5,
-		http.StatusTooManyRequests: 6,
-		http.StatusInternalServerError: 3,
-		http.StatusOK:           7, // errs.General default
+		http.StatusUnauthorized:         3, // errs.Auth
+		http.StatusNotFound:             5, // errs.NotFound
+		http.StatusTooManyRequests:      6, // errs.RateLimit
+		http.StatusInternalServerError:  6, // errs.Network
+		http.StatusOK:                   1, // errs.General default
 	}
 	for status, want := range cases {
 		if got := int(httpStatusToExit(status)); got != want {

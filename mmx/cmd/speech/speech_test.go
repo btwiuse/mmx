@@ -88,5 +88,32 @@ func TestFormatSRTTime(t *testing.T) {
 	}
 }
 
+// TestSpeechCmdGenerateAlias asserts that `speech generate` resolves
+// to the same command as `speech synthesize` (matching upstream
+// mmx-cli, which exposes both names).
+func TestSpeechCmdGenerateAlias(t *testing.T) {
+	root := NewCmd()
+	for _, sub := range root.Commands() {
+		if sub.Name() != "synthesize" {
+			continue
+		}
+		hasGenerate := false
+		for _, a := range sub.Aliases {
+			if a == "generate" {
+				hasGenerate = true
+			}
+		}
+		if !hasGenerate {
+			t.Error("speech synthesize is missing the 'generate' alias")
+		}
+		got, _, err := root.Find([]string{"generate"})
+		if err != nil || got != sub {
+			t.Errorf("speech generate did not resolve to synthesize (got %v, err %v)", got, err)
+		}
+		return
+	}
+	t.Fatal("speech resource has no 'synthesize' subcommand")
+}
+
 // _ = http.MethodPost — silence unused import if not used elsewhere yet.
 var _ = http.MethodPost

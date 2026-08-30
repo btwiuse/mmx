@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/httpclient"
@@ -20,8 +21,9 @@ import (
 // NewCmd returns the `mmx vision` resource command with subcommands.
 func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "vision",
-		Short: "Image understanding (describe)",
+		Use:               "vision",
+		Short:             "Image understanding (describe)",
+		PersistentPreRunE: cmdhelpers.AuthPreRun("vision"),
 	}
 	cmd.AddCommand(newDescribeCmd())
 	return cmd
@@ -65,6 +67,14 @@ func runDescribe(ctx context.Context, cmd *cobra.Command, args []string) error {
 		prompt = "Describe the image."
 	}
 
+	// Auth check first — matches upstream JS where "No credentials
+	// found" (exit 3) wins over per-flag validation (exit 2) when
+	// both apply.
+	cfg, err := resolveConfig(cmd)
+	if err != nil {
+		return err
+	}
+
 	if image != "" && fileID != "" {
 		return errs.New(errs.Usage,
 			"Conflicting arguments: cannot provide both --image and --file-id")
@@ -73,11 +83,6 @@ func runDescribe(ctx context.Context, cmd *cobra.Command, args []string) error {
 		return errs.New(errs.Usage,
 			"Missing required argument. Must provide either --image or --file-id.").
 			WithHint("mmx vision describe --image <path> OR --file-id <id>")
-	}
-
-	cfg, err := resolveConfig(cmd)
-	if err != nil {
-		return err
 	}
 
 	body := map[string]any{"prompt": prompt}

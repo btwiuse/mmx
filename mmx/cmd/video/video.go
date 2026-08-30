@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/httpclient"
@@ -27,8 +28,9 @@ import (
 // NewCmd returns the `mmx video` resource command with subcommands.
 func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "video",
-		Short: "Video generation (generate, task get, download)",
+		Use:               "video",
+		Short:             "Video generation (generate, task get, download)",
+		PersistentPreRunE: cmdhelpers.AuthPreRun("video"),
 	}
 	cmd.AddCommand(newGenerateCmd())
 	cmd.AddCommand(newTaskCmd())
@@ -883,19 +885,11 @@ func exists(p string) bool {
 	return err == nil
 }
 
-// httpStatusToExit maps an HTTP status to the closest ExitCode.
+// httpStatusToExit is a thin alias for errs.FromHTTPStatus kept so
+// the call sites read naturally. Mirrors the JS heuristics for
+// 401/403/404/408/429/5xx; see mmx/internal/errs/errs.go.
 func httpStatusToExit(status int) errs.ExitCode {
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return errs.Auth
-	case status == http.StatusTooManyRequests:
-		return errs.RateLimit
-	case status == http.StatusNotFound:
-		return errs.NotFound
-	case status >= 500:
-		return errs.Network
-	}
-	return errs.General
+	return errs.FromHTTPStatus(status)
 }
 
 // ── config glue ───────────────────────────────────────────────────────────

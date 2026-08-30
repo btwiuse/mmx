@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/httpclient"
@@ -19,8 +20,9 @@ import (
 // NewCmd returns the `mmx search` resource command with subcommands.
 func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "search",
-		Short: "Web search (query)",
+		Use:               "search",
+		Short:             "Web search (query, web)",
+		PersistentPreRunE: cmdhelpers.AuthPreRun("search"),
 	}
 	cmd.AddCommand(newQueryCmd())
 	return cmd
@@ -28,8 +30,9 @@ func NewCmd() *cobra.Command {
 
 func newQueryCmd() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "query",
-		Short: "Search the web via MiniMax",
+		Use:     "query",
+		Aliases: []string{"web"},
+		Short:   "Search the web via MiniMax",
 		Long: `Search the web via MiniMax.
 
 Note: the underlying /v1/coding_plan/search API returns at most 10

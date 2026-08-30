@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -233,5 +234,60 @@ func TestDeviceCodeLoginErrorOnNon2xx(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "Failed to start") {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+// TestDeviceCodeLoginPrintsURLAndCode asserts that the verification
+// URL and user code are written to the output writer regardless of
+// whether the host could spawn a browser. Critical for the wasm
+// path, where OpenBrowser is a no-op and the user has to
+// copy/paste the URL into a tab.
+func TestDeviceCodeLoginPrintsURLAndCode(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oauth2/device/code", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		state := r.FormValue("state")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{
+			"base_resp": {"status_code": 0},
+			"user_code": "ABCD-EFGH",
+			"verification_uri": "https://example/oauth/device",
+			"expired_in": 9999999999000,
+			"interval": 10,
+			"state": "` + state + `"
+		}`))
+	})
+	mux.HandleFunc("/oauth2/token", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"status":"success","access_token":"a","refresh_token":"r","expired_in":9999999999000}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	var buf strings.Builder
+	if _, err := DeviceCodeLoginAt(context.Background(),
+		config.RegionGlobal, &buf, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "https://example/oauth/device") {
+		t.Errorf("output missing verification URI:\n%s", out)
+	}
+	if !strings.Contains(out, "ABCD-EFGH") {
+		t.Errorf("output missing user code:\n%s", out)
+	}
+}
+
+// TestOpenBrowserNoopOnWasm verifies that on GOOS=js (wasm) the
+// OpenBrowser helper returns nil without panicking on a missing
+// exec.Command. We exercise the helper directly so the test runs
+// on native CI as well.
+func TestOpenBrowserNoopOnWasm(t *testing.T) {
+	if err := OpenBrowser("https://example/oauth/device"); err != nil {
+		// On native this is allowed to fail (xdg-open may not
+		// exist in CI). We only assert that on wasm it doesn't
+		// reach the exec branch.
+		if runtime.GOOS == "js" {
+			t.Errorf("OpenBrowser should be no-op on wasm, got %v", err)
+		}
 	}
 }

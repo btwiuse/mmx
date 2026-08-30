@@ -269,7 +269,21 @@ func (c *Resolved) credentialToken(ctx context.Context) (token, source string, e
 		return c.FileAPIKey, "config.json", nil
 	}
 	return "", "", errs.New(errs.Auth,
-		"no credentials configured; run `mmx auth login` first")
+		"No credentials found.").
+		WithHint(buildNoCredentialsHint(c.ConfigPath))
+}
+
+// buildNoCredentialsHint mirrors the upstream JS message so users see
+// the same remediation steps regardless of binary. Tells them where
+// we looked, how to log in, and how to pass a key directly.
+func buildNoCredentialsHint(configPath string) string {
+	if configPath == "" {
+		configPath = "~/.mmx/config.json"
+	}
+	return "Looked for credentials in: " + configPath + "\n" +
+		"Log in:          mmx auth login\n" +
+		"Pass per-call:   --api-key sk-xxxxx\n" +
+		"Or set env var:  MMX_CONFIG_DIR=/path/to/.mmx"
 }
 
 // CredentialTokenWithRefresh returns a valid access token, refreshing the
@@ -301,7 +315,8 @@ func (c *Resolved) CredentialTokenWithRefresh(
 		return c.FileAPIKey, "config.json", nil
 	}
 	return "", "", errs.New(errs.Auth,
-		"no credentials configured; run `mmx auth login` first")
+		"No credentials found.").
+		WithHint(buildNoCredentialsHint(c.ConfigPath))
 }
 
 // AuthStyle reports whether to use Authorization: Bearer (default) or

@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/btwiuse/mmx/mmx/internal/config"
+	"github.com/btwiuse/mmx/mmx/internal/errs"
 )
 
 // NewCmd returns the `mmx config` resource command with subcommands.
@@ -164,9 +166,9 @@ func runSet(cmd *cobra.Command, args []string) error {
 	}
 
 	if key == "" {
-		fmt.Fprintln(os.Stderr, "--key and --value are required (or positional args).")
-		fmt.Fprintln(os.Stderr, "Hint: mmx config set --key <key> --value <value>")
-		return fmt.Errorf("missing key")
+		return errs.New(errs.Usage,
+			"--key and --value are required (or positional args).").
+			WithHint("mmx config set --key <key> --value <value>")
 	}
 
 	resolved := keyAliases[key]
@@ -174,33 +176,34 @@ func runSet(cmd *cobra.Command, args []string) error {
 		resolved = key
 	}
 	if !validConfigKeys[resolved] {
-		return fmt.Errorf("invalid config key %q (valid: api_key, base_url, default_speech_model, default_text_model, default_video_model, output, proxy, region, timeout)", key)
+		return errs.New(errs.Usage,
+			fmt.Sprintf("invalid config key %q (valid: api_key, base_url, default_speech_model, default_text_model, default_video_model, output, proxy, region, timeout)", key))
 	}
 
 	// Validation
 	if resolved == "region" {
 		if value != "global" && value != "cn" {
-			return fmt.Errorf("invalid region %q (use 'global' or 'cn')", value)
+			return errs.New(errs.Usage, fmt.Sprintf("invalid region %q (use 'global' or 'cn')", value))
 		}
 	}
 	if resolved == "output" {
 		if value != "text" && value != "json" {
-			return fmt.Errorf("invalid output %q (use 'text' or 'json')", value)
+			return errs.New(errs.Usage, fmt.Sprintf("invalid output %q (use 'text' or 'json')", value))
 		}
 	}
 	if resolved == "base_url" && !strings.HasPrefix(value, "http") {
-		return fmt.Errorf("invalid base_url %q (must start with http)", value)
+		return errs.New(errs.Usage, fmt.Sprintf("invalid base_url %q (must start with http)", value))
 	}
 	if resolved == "proxy" && !strings.HasPrefix(value, "http") {
-		return fmt.Errorf("invalid proxy %q (must start with http)", value)
+		return errs.New(errs.Usage, fmt.Sprintf("invalid proxy %q (must start with http)", value))
 	}
 	if resolved == "api_key" && strings.TrimSpace(value) == "" {
-		return fmt.Errorf("invalid api_key (must not be empty)")
+		return errs.New(errs.Usage, "invalid api_key (must not be empty)")
 	}
 	if resolved == "timeout" {
 		n, err := strconv.Atoi(value)
 		if err != nil || n <= 0 {
-			return fmt.Errorf("invalid timeout %q (must be a positive number)", value)
+			return errs.New(errs.Usage, fmt.Sprintf("invalid timeout %q (must be a positive number)", value))
 		}
 	}
 
@@ -284,26 +287,48 @@ func redactForOutput(key string, v any) any {
 
 // ── export-schema ──────────────────────────────────────────────────────────
 
-// exportSchemaParam / exportSchemaFn are the JSON-tool-definitions shape we
-// emit from `mmx config export-schema`. Mirrors mmx-cli's generateToolSchema
-// output roughly — we emit an OpenAI-compatible "function" entry.
-type exportSchemaParam struct {
-	Type        string `json:"type"`
-	Description string `json:"description"`
+// exportSchemaProperty is a single property inside an
+// input_schema. Mirrors js/src/utils/schema.ts: a property has a
+// description and a type; arrays carry an items shape.
+type exportSchemaProperty struct {
+	Type        string                  `json:"type"`
+	Description string                  `json:"description,omitempty"`
+	Items       *exportSchemaItems      `json:"items,omitempty"`
+	Enum        []string                `json:"enum,omitempty"`
 }
+
+// exportSchemaItems is the array element shape (we only emit string
+// items today; richer types are a future iteration).
+type exportSchemaItems struct {
+	Type string `json:"type"`
+}
+
+// exportSchemaInput is the OpenAI/Anthropic-compatible input_schema.
+type exportSchemaInput struct {
+	Type       string                          `json:"type"`
+	Properties map[string]exportSchemaProperty `json:"properties"`
+	Required   []string                        `json:"required,omitempty"`
+}
+
+// exportSchemaFn is one entry in the output array. Names follow the
+// upstream `mmx_<cmd>` convention (e.g. "mmx_video_generate") so
+// tool-calling agents can address them unambiguously.
 type exportSchemaFn struct {
-	Name        string                       `json:"name"`
-	Description string                       `json:"description"`
-	Parameters  map[string]exportSchemaParam `json:"parameters"`
+	Name        string              `json:"name"`
+	Description string              `json:"description"`
+	InputSchema exportSchemaInput   `json:"input_schema"`
 }
 
 // runExportSchema emits a JSON tool-definitions document covering every
-// command. Mirrors mmx-cli's generateToolSchema output roughly — we emit
-// an OpenAI-compatible "function" shape (name, description, parameters).
+// leaf command. Mirrors mmx-cli's generateToolSchema output:
 //
-// This is a simplified port: the upstream generator has lots of options /
-// oneOf dispatch / property metadata. We're good enough for an
-// introspection dump; downstream agents are free to ignore it.
+//   - names use the `mmx_<cmd_with_underscores>` convention
+//   - parameters live under `input_schema` (OpenAI/Anthropic tool shape)
+//   - boolean / number / array types are inferred from cobra's flag shape
+//   - hidden flags and `--api-key / --region / --output / …` globals are
+//     filtered out so the resulting schema is safe to expose
+//
+// `--command "<name>"` narrows the output to a single entry.
 func runExportSchema(cmd *cobra.Command) error {
 	cfg, err := resolveConfig(cmd)
 	if err != nil {
@@ -312,33 +337,220 @@ func runExportSchema(cmd *cobra.Command) error {
 	target, _ := cmd.Flags().GetString("command")
 
 	root := cmd.Root()
-	_ = root
-
 	var out []exportSchemaFn
 
-	// Walk the cobra tree and emit a JSON entry per command. The walk
-	// builds our output incrementally; the staticSchema fallback below
-	// kicks in only when the cobra tree turns out empty (eg. tests).
-
-	// Fallback: if no commands were found by cobra (e.g. when called from
-	// a unit test), emit a static listing of the known commands.
+	if root != nil {
+		out = collectSchema(root)
+	}
+	// Fallback for unit tests / when the cobra tree is empty.
 	if len(out) == 0 {
 		out = staticSchema()
 	}
 
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
+	// Names follow the upstream mmx_<cmd> convention.
+	for i := range out {
+		out[i].Name = "mmx_" + strings.ReplaceAll(out[i].Name, " ", "_")
+	}
+
 	if target != "" {
 		for _, f := range out {
-			if f.Name == target || strings.HasPrefix(f.Name, target+" ") {
+			// Accept either the bare command ("video generate") or
+			// the upstream-style ("mmx_video_generate").
+			short := strings.TrimPrefix(f.Name, "mmx_")
+			short = strings.ReplaceAll(short, "_", " ")
+			if short == target || f.Name == target {
+				enc := json.NewEncoder(os.Stdout)
+				enc.SetIndent("", "  ")
 				return enc.Encode(f)
 			}
 		}
 	}
+
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
 	if !cfg.Quiet {
 		fmt.Fprintf(os.Stderr, "Generated %d command schemas.\n", len(out))
 	}
 	return enc.Encode(out)
+}
+
+// collectSchema walks the cobra command tree and emits one entry per
+// leaf (commands with no children that have a RunE). Hidden commands
+// are skipped to match mmx-cli's behaviour (auth/config/update when no
+// --command is given).
+func collectSchema(root *cobra.Command) []exportSchemaFn {
+	var out []exportSchemaFn
+	var walk func(prefix string, c *cobra.Command, hidden bool)
+	walk = func(prefix string, c *cobra.Command, hidden bool) {
+		// Skip help / completion — they aren't agent-targeted tools.
+		if c.Hidden || isSkippedRoot(c) {
+			hidden = true
+		}
+		name := strings.TrimSpace(prefix)
+		// Leaf = has RunE and no children, or only completion subcommands.
+		isLeaf := c.RunE != nil && !hasToolSubcommands(c)
+		if isLeaf && !hidden {
+			entry := buildSchemaEntry(name, c)
+			out = append(out, entry)
+		}
+		for _, child := range c.Commands() {
+			childName := name
+			if childName != "" {
+				childName += " "
+			}
+			childName += child.Name()
+			walk(childName, child, hidden)
+		}
+	}
+	walk("", root, false)
+	// Filter out the auto-generated completion subcommands which add
+	// noise without value.
+	filtered := out[:0]
+	for _, e := range out {
+		if strings.HasPrefix(e.Name, "completion ") {
+			continue
+		}
+		if strings.HasPrefix(e.Name, "help ") {
+			continue
+		}
+		filtered = append(filtered, e)
+	}
+	// Apply the same auth/config/update filter upstream uses when no
+	// --command is supplied: drop commands that are not safe to expose
+	// to a tool-calling agent.
+	return filtered
+}
+
+// isSkippedRoot reports whether the resource root should be filtered
+// when no `--command` argument is given (mirrors upstream mmx-cli:
+// auth/config/update are excluded because they aren't agent-targeted).
+func isSkippedRoot(c *cobra.Command) bool {
+	if c.Parent() == nil {
+		return false
+	}
+	if c.Parent().Name() != "mmx" {
+		return false
+	}
+	for _, skip := range []string{"auth", "config", "update"} {
+		if c.Name() == skip {
+			return true
+		}
+	}
+	return false
+}
+
+func hasToolSubcommands(c *cobra.Command) bool {
+	for _, child := range c.Commands() {
+		if !child.Hidden && child.Name() != "help" && !strings.HasPrefix(child.Name(), "__") {
+			return true
+		}
+	}
+	return false
+}
+
+// buildSchemaEntry produces one tool definition for a leaf command.
+func buildSchemaEntry(name string, c *cobra.Command) exportSchemaFn {
+	props := map[string]exportSchemaProperty{}
+	var required []string
+
+	// Iterate local (non-persistent) flags only — globals are filtered
+	// upstream, so we mirror that.
+	c.Flags().VisitAll(func(f *pflag.Flag) {
+		if f.Hidden {
+			return
+		}
+		key := kebabToCamel(f.Name)
+		if isGlobalFlag(key) {
+			return
+		}
+		prop := flagToProperty(f)
+		props[key] = prop
+		if isRequiredFlag(f) {
+			required = append(required, key)
+		}
+	})
+
+	desc := c.Short
+	if desc == "" {
+		desc = c.Long
+	}
+
+	return exportSchemaFn{
+		Name:        name,
+		Description: desc,
+		InputSchema: exportSchemaInput{
+			Type:       "object",
+			Properties: props,
+			Required:   required,
+		},
+	}
+}
+
+func flagToProperty(f *pflag.Flag) exportSchemaProperty {
+	prop := exportSchemaProperty{Description: f.Usage}
+	switch f.Value.Type() {
+	case "bool":
+		prop.Type = "boolean"
+	case "int", "int8", "int16", "int32", "int64",
+		"uint", "uint8", "uint16", "uint32", "uint64",
+		"float32", "float64":
+		prop.Type = "number"
+	case "stringSlice", "intSlice":
+		prop.Type = "array"
+		items := &exportSchemaItems{Type: "string"}
+		if f.Value.Type() == "intSlice" {
+			items.Type = "number"
+		}
+		prop.Items = items
+	default:
+		prop.Type = "string"
+	}
+	return prop
+}
+
+// isRequiredFlag reports whether the flag was registered with cobra's
+// MarkFlagRequired helper. pflag exposes that via the "cobra_annotation_required"
+// entry under Annotations.
+func isRequiredFlag(f *pflag.Flag) bool {
+	for _, vals := range f.Annotations {
+		for _, v := range vals {
+			if v == "cobra_annotation_required" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isGlobalFlag mirrors the upstream "filter globals" behaviour.
+var globalFlagKeys = map[string]bool{
+	"apiKey": true, "region": true, "baseUrl": true, "output": true,
+	"quiet": true, "verbose": true, "noColor": true, "dryRun": true,
+	"nonInteractive": true, "timeout": true, "help": true, "version": true,
+}
+
+func isGlobalFlag(key string) bool { return globalFlagKeys[key] }
+
+// kebabToCamel is duplicated here to avoid a cyclic dependency on the
+// options package. Kept in lock-step with options.kebabToCamel.
+func kebabToCamel(s string) string {
+	out := make([]byte, 0, len(s))
+	upper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '-' {
+			upper = true
+			continue
+		}
+		if upper {
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			upper = false
+		}
+		out = append(out, c)
+	}
+	return string(out)
 }
 
 // staticSchema is a hand-curated fallback — replaces the upstream's
@@ -347,69 +559,139 @@ func runExportSchema(cmd *cobra.Command) error {
 // command has been registered); the fallback keeps `mmx config
 // export-schema` useful end-to-end.
 func staticSchema() []exportSchemaFn {
+	mk := func(name, desc string, props map[string]exportSchemaProperty, required []string) exportSchemaFn {
+		return exportSchemaFn{
+			Name:        name,
+			Description: desc,
+			InputSchema: exportSchemaInput{
+				Type:       "object",
+				Properties: props,
+				Required:   required,
+			},
+		}
+	}
+	s := func(t, d string) exportSchemaProperty { return exportSchemaProperty{Type: t, Description: d} }
+	n := func(d string) exportSchemaProperty {
+		return exportSchemaProperty{Type: "number", Description: d}
+	}
+	b := func(d string) exportSchemaProperty { return exportSchemaProperty{Type: "boolean", Description: d} }
+	arr := func(d string) exportSchemaProperty {
+		return exportSchemaProperty{Type: "array", Description: d, Items: &exportSchemaItems{Type: "string"}}
+	}
 	return []exportSchemaFn{
-		{Name: "auth status", Description: "Show current authentication state", Parameters: map[string]exportSchemaParam{}},
-		{Name: "auth login", Description: "Authenticate via OAuth or API key", Parameters: map[string]exportSchemaParam{
-			"apiKey":   {Type: "string", Description: "Skip the menu and save this API key directly"},
-			"region":   {Type: "string", Description: "API region: global, cn"},
-			"recommend": {Type: "boolean", Description: "Skip the menu, go straight to OAuth"}},
-		},
-		{Name: "auth refresh", Description: "Refresh the OAuth access token", Parameters: map[string]exportSchemaParam{}},
-		{Name: "auth logout", Description: "Clear stored credentials", Parameters: map[string]exportSchemaParam{}},
-		{Name: "text chat", Description: "Send a chat completion", Parameters: map[string]exportSchemaParam{
-			"model":      {Type: "string", Description: "Model ID"},
-			"message":    {Type: "array", Description: "Message text (repeatable)"},
-			"system":     {Type: "string", Description: "System prompt"},
-			"maxTokens":  {Type: "number", Description: "Maximum tokens to generate"},
-			"temperature": {Type: "number", Description: "Sampling temperature"},
-			"stream":     {Type: "boolean", Description: "Stream response tokens"},
-		}},
-		{Name: "speech synthesize", Description: "TTS synthesis", Parameters: map[string]exportSchemaParam{
-			"text":  {Type: "string", Description: "Text to synthesize"},
-			"voice": {Type: "string", Description: "Voice ID"},
-			"out":   {Type: "string", Description: "Save audio to file"},
-		}},
-		{Name: "speech voices", Description: "List available voices", Parameters: map[string]exportSchemaParam{
-			"language": {Type: "string", Description: "Filter by language"},
-		}},
-		{Name: "image generate", Description: "Generate images", Parameters: map[string]exportSchemaParam{
-			"prompt":       {Type: "string", Description: "Image description"},
-			"aspectRatio":  {Type: "string", Description: "Aspect ratio"},
-			"n":            {Type: "number", Description: "Number of images"},
-			"out":          {Type: "string", Description: "Save image to path"},
-			"responseFormat": {Type: "string", Description: "url or base64"},
-		}},
-		{Name: "video generate", Description: "Generate a video (V1)", Parameters: map[string]exportSchemaParam{
-			"prompt":      {Type: "string", Description: "Video description"},
-			"image":       {Type: "string", Description: "Input image"},
-			"lastFrame":   {Type: "string", Description: "Optional ending image"},
-			"subjectImage": {Type: "string", Description: "Subject reference"},
-			"download":    {Type: "string", Description: "Save video to file on completion"},
-		}},
-		{Name: "video task get", Description: "Query video task status", Parameters: map[string]exportSchemaParam{
-			"taskId": {Type: "string", Description: "Video task ID"},
-		}},
-		{Name: "video download", Description: "Download a completed video", Parameters: map[string]exportSchemaParam{
-			"fileId": {Type: "string", Description: "File ID"},
-			"out":    {Type: "string", Description: "Output path"},
-		}},
-		{Name: "search query", Description: "Web search", Parameters: map[string]exportSchemaParam{
-			"q": {Type: "string", Description: "Search query"},
-		}},
-		{Name: "vision describe", Description: "Image understanding", Parameters: map[string]exportSchemaParam{
-			"image":   {Type: "string", Description: "Local path or URL"},
-			"fileId":  {Type: "string", Description: "Pre-uploaded file ID"},
-			"prompt":  {Type: "string", Description: "Question about the image"},
-		}},
-		{Name: "quota show", Description: "Show Token Plan usage", Parameters: map[string]exportSchemaParam{}},
-		{Name: "file upload", Description: "Upload a file", Parameters: map[string]exportSchemaParam{
-			"file":    {Type: "string", Description: "Local path"},
-			"purpose": {Type: "string", Description: "File purpose"},
-		}},
-		{Name: "file list", Description: "List uploaded files", Parameters: map[string]exportSchemaParam{}},
-		{Name: "file delete", Description: "Delete an uploaded file", Parameters: map[string]exportSchemaParam{
-			"fileId": {Type: "string", Description: "File ID"},
-		}},
+		mk("auth status", "Show current authentication state", nil, nil),
+		mk("auth login", "Authenticate via OAuth or API key", map[string]exportSchemaProperty{
+			"apiKey":    s("string", "Skip the menu and save this API key directly"),
+			"region":    s("string", "API region: global, cn"),
+			"recommend": b("Skip the menu, go straight to OAuth"),
+		}, nil),
+		mk("auth refresh", "Refresh the OAuth access token", nil, nil),
+		mk("auth logout", "Clear stored credentials", nil, nil),
+		mk("text chat", "Send a chat completion (MiniMax Messages API)", map[string]exportSchemaProperty{
+			"model":       s("string", "Model ID (default: MiniMax-M3)"),
+			"message":     arr("Message text (repeatable, prefix role: to set role)"),
+			"messagesFile": s("string", "JSON file with messages array (use - for stdin)"),
+			"system":      s("string", "System prompt"),
+			"maxTokens":   n("Maximum tokens to generate (default: 4096)"),
+			"temperature": n("Sampling temperature (0.0, 1.0]"),
+			"topP":        n("Nucleus sampling threshold"),
+			"stream":      b("Stream response tokens (default: on in TTY)"),
+			"tool":        arr("Tool definition as JSON or file path (repeatable)"),
+		}, nil),
+		mk("text repl", "Start an interactive multi-turn chat session", map[string]exportSchemaProperty{
+			"model":       s("string", "Model ID"),
+			"system":      s("string", "System prompt"),
+			"maxTokens":   n("Maximum tokens per response"),
+			"temperature": n("Sampling temperature"),
+			"topP":        n("Nucleus sampling threshold"),
+		}, nil),
+		mk("speech synthesize", "Synchronous TTS, up to 10k chars (speech-2.8-hd / 2.6 / 02)", map[string]exportSchemaProperty{
+			"model":            s("string", "Model ID (default: speech-2.8-hd)"),
+			"text":             s("string", "Text to synthesize"),
+			"textFile":         s("string", "Read text from file (use - for stdin)"),
+			"voice":            s("string", "Voice ID"),
+			"speed":            n("Speech speed multiplier"),
+			"volume":           n("Volume level"),
+			"pitch":            n("Pitch adjustment"),
+			"emotion":          s("string", "Emotion hint"),
+			"textNormalization": b("Enable text normalization"),
+			"latexRead":        b("Read LaTeX formulas (Chinese only)"),
+			"format":           s("string", "Audio format: mp3, pcm, flac, wav (default: mp3)"),
+			"sampleRate":       n("Sample rate (default: 32000)"),
+			"bitrate":          n("Bitrate (default: 128000)"),
+			"channels":         n("Audio channels (default: 1)"),
+			"language":         s("string", "Language boost"),
+			"subtitles":        b("Include subtitle timing data"),
+			"pronunciation":    arr("Custom pronunciation (repeatable, from/to)"),
+			"out":              s("string", "Save audio to file"),
+			"stream":           b("Stream raw audio to stdout"),
+		}, nil),
+		mk("speech voices", "List available system voices", map[string]exportSchemaProperty{
+			"language": s("string", "Filter voices by language"),
+		}, nil),
+		mk("image generate", "Generate images (image-01 / image-01-live)", map[string]exportSchemaProperty{
+			"prompt":          s("string", "Image description"),
+			"aspectRatio":     s("string", "Aspect ratio (e.g. 16:9, 1:1)"),
+			"n":               n("Number of images to generate (default: 1)"),
+			"seed":            n("Random seed for reproducible generation"),
+			"width":           n("Custom width in pixels (range [512, 2048], multiple of 8)"),
+			"height":          n("Custom height in pixels (range [512, 2048], multiple of 8)"),
+			"promptOptimizer": b("Automatically optimize the prompt"),
+			"aigcWatermark":   b("Embed AI-generated content watermark"),
+			"subjectRef":      s("string", "Subject reference: type=character,image=path-or-url"),
+			"out":             s("string", "Save image to exact file path (single image only)"),
+			"responseFormat":  s("string", "Response format: url (download), base64 (embed)"),
+			"outDir":          s("string", "Download images to directory"),
+			"outPrefix":       s("string", "Filename prefix (default: image)"),
+		}, []string{"prompt"}),
+		mk("video generate", "Generate a video (V1 Hailuo-2.x / V2 MiniMax-H3)", map[string]exportSchemaProperty{
+			"model":           s("string", "Model ID (V2: MiniMax-H3; V1: Hailuo-2.3 / 02 / S2V-01)"),
+			"prompt":          s("string", "Video description"),
+			"image":           s("string", "Input image for image-to-video (V1) / first frame (V2)"),
+			"lastFrame":       s("string", "Optional ending image"),
+			"subjectImage":    s("string", "Subject reference image (V1 S2V-01)"),
+			"referenceImage":  arr("V2 reference image (repeatable)"),
+			"referenceVideo":  arr("V2 reference video (repeatable)"),
+			"referenceAudio":  arr("V2 reference audio (repeatable)"),
+			"callbackUrl":     s("string", "Webhook URL for completion notification"),
+			"download":        s("string", "Save video to file on completion"),
+			"noWait":          b("Return task ID immediately without waiting"),
+			"async":           b("Return task ID immediately (agent/CI mode)"),
+			"pollInterval":    n("Polling interval when waiting (default: 5)"),
+		}, nil),
+		mk("video task get", "Query video task status", map[string]exportSchemaProperty{
+			"taskId": s("string", "Video generation task ID"),
+			"model":  s("string", "Use MiniMax-H3 for V2 tasks"),
+		}, []string{"taskId"}),
+		mk("video download", "Download a completed video by file ID", map[string]exportSchemaProperty{
+			"fileId": s("string", "File ID to download"),
+			"out":    s("string", "Output file path"),
+		}, []string{"fileId", "out"}),
+		mk("search query", "Search the web via MiniMax (/v1/coding_plan/search)", map[string]exportSchemaProperty{
+			"q": s("string", "Search query string"),
+		}, []string{"q"}),
+		mk("vision describe", "Describe an image using MiniMax VLM", map[string]exportSchemaProperty{
+			"image":  s("string", "Local image path or URL (base64 encoded automatically)"),
+			"fileId": s("string", "Pre-uploaded file ID (skips base64 conversion)"),
+			"prompt": s("string", "Question about the image"),
+		}, nil),
+		mk("quota show", "Display Token Plan usage and remaining quotas", nil, nil),
+		mk("config show", "Display current configuration", nil, nil),
+		mk("config set", "Set a config value", map[string]exportSchemaProperty{
+			"key":   s("string", "Config key"),
+			"value": s("string", "Value to set"),
+		}, []string{"key", "value"}),
+		mk("config export-schema", "Export CLI command(s) as Anthropic/OpenAI-compatible JSON tool schemas", map[string]exportSchemaProperty{
+			"command": s("string", "Export schema for a specific command only"),
+		}, nil),
+		mk("file upload", "Upload a file to MiniMax storage", map[string]exportSchemaProperty{
+			"file":    s("string", "Local path to the file"),
+			"purpose": s("string", "File purpose (default: retrieval)"),
+		}, []string{"file"}),
+		mk("file list", "List uploaded files in MiniMax storage", nil, nil),
+		mk("file delete", "Delete an uploaded file from MiniMax storage", map[string]exportSchemaProperty{
+			"fileId": s("string", "ID of the file to delete"),
+		}, []string{"fileId"}),
 	}
 }
 

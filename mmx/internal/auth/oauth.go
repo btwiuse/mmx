@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -67,24 +68,56 @@ type TokenResponse struct {
 	ResourceURL  string `json:"resource_url,omitempty"`
 }
 
-// OpenBrowser opens url in the user's default browser. On macOS we use
-// `open`; on Linux `xdg-open`; on Windows we delegate to `cmd.exe`. The
-// spawn is fire-and-forget; failures here only log to the writer.
-func OpenBrowser(w io.Writer, target string) error {
+// OpenBrowser tries to launch the user's default browser at `target`.
+// On native platforms (darwin/linux/windows) it spawns `open` /
+// `xdg-open` / the platform equivalent. On wasm (and any other
+// runtime without os/exec) it returns nil without spawning anything;
+// the caller is expected to print the URL itself so the user can
+// copy/paste it into a browser tab.
+//
+// Returning nil on wasm instead of an error is deliberate: the
+// device-code flow still works, the user just has one extra
+// copy/paste. Failing here would break OAuth login entirely in
+// browser/embedded contexts.
+func OpenBrowser(target string) error {
 	if target == "" {
 		return errs.New(errs.Usage, "OpenBrowser: empty URL")
 	}
-	switch platform := "linux"; platform {
-	default:
-		// macOS path is the only one we hit in dev; left as a TODO when
-		// cross-platform support becomes a real requirement.
-		cmd := exec.Command("open", target)
-		if err := cmd.Start(); err != nil {
-			fmt.Fprintf(w, "warning: failed to open browser (%v); open this URL manually: %s\n", err, target)
-			return err
-		}
+	if !canExec() {
+		// wasm / noexec host: caller prints the URL.
+		return nil
+	}
+	bin, args := browserCommand(target)
+	cmd := exec.Command(bin, args...)
+	if err := cmd.Start(); err != nil {
+		// Don't bubble the error up — just return it so the caller
+		// can decide whether to log a warning. The flow continues
+		// either way (the user can paste the URL).
+		return err
 	}
 	return nil
+}
+
+// canExec reports whether the current process can spawn child
+// processes. false on GOOS=js (wasm) and any sandboxed runtime
+// that lacks a working fork/exec.
+func canExec() bool {
+	return runtime.GOOS != "js"
+}
+
+// browserCommand returns the binary + args to launch `target` in the
+// user's default browser for the current platform. Callers must
+// have already checked canExec().
+func browserCommand(target string) (string, []string) {
+	switch runtime.GOOS {
+	case "darwin":
+		return "open", []string{target}
+	case "windows":
+		return "rundll32", []string{"url.dll,FileProtocolHandler", target}
+	default:
+		// linux / *bsd
+		return "xdg-open", []string{target}
+	}
 }
 
 // generatePKCE produces a 43-char URL-safe base64 code_verifier (32 random
@@ -220,11 +253,24 @@ func DeviceCodeLoginAt(ctx context.Context, region config.Region, out io.Writer,
 		return nil, err
 	}
 
-	if err := OpenBrowser(out, start.VerificationURI); err != nil {
-		fmt.Fprintf(out, "warning: browser open failed; visit this URL manually:\n  %s\n", start.VerificationURI)
+	openErr := OpenBrowser(start.VerificationURI)
+	fmt.Fprintln(out)
+	if openErr == nil && canExec() {
+		// Native path: browser launched (or is launching). Show
+		// the URL anyway as a fallback in case the user's
+		// browser doesn't auto-focus.
+		fmt.Fprintf(out, "Opened: %s\n", start.VerificationURI)
+	} else if openErr != nil {
+		fmt.Fprintf(out, "warning: failed to open browser (%v)\n", openErr)
+		fmt.Fprintf(out, "Open this URL in your browser to continue:\n")
+		fmt.Fprintf(out, "  %s\n", start.VerificationURI)
+	} else {
+		// wasm / noexec host: no browser to open. Print the URL
+		// so the user can copy/paste it into a browser tab.
+		fmt.Fprintf(out, "Open this URL in your browser to continue:\n")
+		fmt.Fprintf(out, "  %s\n", start.VerificationURI)
 	}
-
-	fmt.Fprintf(out, "\nOpened: %s\n", start.VerificationURI)
+	fmt.Fprintln(out)
 	fmt.Fprintf(out, "Code:   %s\n", start.UserCode)
 	fmt.Fprintf(out, "Client: %s\n", OAuthClientName)
 	fmt.Fprintln(out, "Waiting for authorization...")

@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/btwiuse/mmx/mmx/internal/config"
+	"github.com/btwiuse/mmx/mmx/internal/errs"
 )
 
 // runStatusPure is the pure-data variant of runStatus: it reads config and
@@ -186,5 +187,26 @@ func TestLogoutClearsCredentials(t *testing.T) {
 	}
 	if got.Region != config.RegionGlobal {
 		t.Errorf("Region should be untouched: %q", got.Region)
+	}
+}
+
+// TestStatusExitsNonZeroWithoutCreds asserts the JS parity
+// behaviour: `mmx auth status` exits errs.Auth (3) when no
+// credentials are configured, even in text mode. JSON consumers
+// see the upstream {error:{code,message,hint}} envelope.
+func TestStatusExitsNonZeroWithoutCreds(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("MMX_CONFIG_DIR", d)
+	cmd := &cobra.Command{Use: "status"}
+	err := runStatus(cmd)
+	if err == nil {
+		t.Fatal("expected non-nil error when no credentials configured")
+	}
+	ce, ok := err.(*errs.CLIError)
+	if !ok {
+		t.Fatalf("expected *errs.CLIError, got %T: %v", err, err)
+	}
+	if ce.Exit != errs.Auth {
+		t.Errorf("Exit = %d, want errs.Auth(3)", ce.Exit)
 	}
 }

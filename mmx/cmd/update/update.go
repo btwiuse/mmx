@@ -113,18 +113,31 @@ func runUpdate(cmd *cobra.Command) error {
 	}
 	fmt.Fprintf(out, "Latest:  %s\n", latest)
 
-	// "Up to date" means current >= latest. Anything strictly below
-	// latest is a real upgrade.
-	if greaterOrEqual(current, latest) {
-		if check {
+	// "Up to date" splits into two cases:
+	//   * current == latest — nothing to do.
+	//   * current  > latest — running binary is ahead of the latest
+	//     published tag (e.g. local build between releases). Up to
+	//     date, but say so explicitly so users aren't confused.
+	cmp, ok := compareSemver(current, latest)
+	if ok && cmp >= 0 {
+		switch {
+		case cmp == 0 && check:
 			fmt.Fprintln(out, "Already on the latest version.")
 			return nil
-		}
-		if !force {
+		case cmp == 0 && !force:
 			fmt.Fprintln(out, "Already on the latest version. Use --force to reinstall.")
 			return nil
+		case cmp > 0 && check:
+			fmt.Fprintf(out, "Running %s; latest published is %s.\n", current, latest)
+			return nil
+		case cmp > 0 && !force:
+			fmt.Fprintf(out, "Running %s, ahead of latest published %s. Use --force to reinstall.\n", current, latest)
+			return nil
+		case cmp > 0:
+			fmt.Fprintf(out, "Reinstalling %s over %s at user's request.\n", latest, current)
+		case cmp == 0:
+			fmt.Fprintln(out, "Reinstalling at user's request.")
 		}
-		fmt.Fprintln(out, "Reinstalling at user's request.")
 	} else if check {
 		fmt.Fprintln(out, "Update available.")
 		return nil
@@ -159,12 +172,20 @@ func cleanSemver(s string) string {
 // either side is unparseable so the caller treats "unparseable" as
 // "older than the running binary".
 func greaterOrEqual(a, b string) bool {
+	cmp, ok := compareSemver(a, b)
+	return ok && cmp >= 0
+}
+
+// compareSemver returns -1 / 0 / 1 for a < b / a == b / a > b.
+// The second return is false when either side is unparseable; the
+// first return is then meaningless.
+func compareSemver(a, b string) (int, bool) {
 	pa, errA := goversion.NewVersion(cleanSemver(a))
 	pb, errB := goversion.NewVersion(cleanSemver(b))
 	if errA != nil || errB != nil {
-		return false
+		return 0, false
 	}
-	return pa.GreaterThanOrEqual(pb)
+	return pa.Compare(pb), true
 }
 
 // pickToken returns the best available GitHub token from the standard env
