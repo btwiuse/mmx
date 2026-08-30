@@ -183,6 +183,16 @@ func autoForwardToOnlyChild(c *cobra.Command, child *cobra.Command) {
 			}
 		})
 
+		// Propagate the parent's context to the child. Without this
+		// the child sees a nil context (cobra normally does this
+		// during ExecuteC, but we're calling child.RunE directly to
+		// bypass the cobra dispatch and the child's own cobra wiring).
+		parentCtx := cmd.Context()
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		child.SetContext(parentCtx)
+
 		// Fire the child's PersistentPreRunE chain manually so the
 		// auth check (and any other pre-run hooks) still run. This
 		// mirrors the JS behaviour where ensureAuth fires before

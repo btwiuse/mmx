@@ -59,6 +59,30 @@ func TestAutoForwardSingleChild(t *testing.T) {
 	}
 }
 
+// TestAutoForwardPropagatesContext verifies that the auto-forward
+// RunE sets a non-nil context on the child before invoking it.
+// Without this, http.NewRequestWithContext panics with "net/http:
+// nil Context" because cobra only sets c.ctx for the dispatched
+// command, not for the sibling we re-dispatch to.
+func TestAutoForwardPropagatesContext(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("MMX_CONFIG_DIR", d)
+	root := NewRootCommand()
+	root.SetArgs([]string{"image"})
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	// Image forwards to image generate, which then errors on
+	// --prompt being missing. The key check is that we don't see
+	// "net/http: nil Context" anywhere.
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected error (missing --prompt)")
+	}
+	if strings.Contains(err.Error(), "nil Context") {
+		t.Errorf("auto-forward dropped context: %v", err)
+	}
+}
+
 // TestMultiChildResourceUnknownCommand verifies that multi-child
 // resources (text, video, etc.) return errs.Usage when called with
 // no subcommand. Mirrors JS's "Unknown command" path.
