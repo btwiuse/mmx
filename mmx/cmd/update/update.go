@@ -113,12 +113,20 @@ func runUpdate(cmd *cobra.Command) error {
 	}
 	fmt.Fprintf(out, "Latest:  %s\n", latest)
 
-	// Skip when already on latest (unless --check or --force).
-	if !check && !force && lessOrEqual(current, latest) {
-		fmt.Fprintln(out, "Already on the latest version. Use --force to reinstall.")
-		return nil
-	}
-	if check {
+	if lessOrEqual(current, latest) {
+		// Already on the latest. The --check short-circuit prints the
+		// "no update available" line; without --check we return after
+		// telling the user the same thing.
+		if check {
+			fmt.Fprintln(out, "Already on the latest version.")
+			return nil
+		}
+		if !force {
+			fmt.Fprintln(out, "Already on the latest version. Use --force to reinstall.")
+			return nil
+		}
+		fmt.Fprintln(out, "Reinstalling at user's request.")
+	} else if check {
 		fmt.Fprintln(out, "Update available.")
 		return nil
 	}

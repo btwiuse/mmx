@@ -64,6 +64,9 @@ func TestLessOrEqual(t *testing.T) {
 		{"greater-major", "v2.0.0", "v1.99.99", false},
 		{"garbage-a", "garbage", "v1.0.0", false},
 		{"garbage-b", "v1.0.0", "garbage", false},
+		// Mixed prefix: cleanSemver prepends "v" so both normalize.
+		{"current-with-v-latest-without", "v0.1.0", "0.1.0", true},
+		{"current-without-v-latest-with", "0.1.0", "v0.1.0", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
