@@ -134,8 +134,14 @@ jobs:
 
       - name: Collect checksums
         run: |
+          set -eux
           cd dist
-          sha256sum -- * > checksums.txt
+          # The download-artifact action recreated one subdirectory per
+          # matrix cell (mmx_<os>_<arch>/), each holding its tar.gz/zip.
+          # Walk into each so sha256sum sees the real artifact files.
+          find . -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print0 \
+            | sort -z \
+            | xargs -0 sha256sum > checksums.txt
           cat checksums.txt
 
       - name: Publish release
@@ -145,5 +151,6 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            dist/mmx_*/
+            dist/**/*.tar.gz
+            dist/**/*.zip
             dist/checksums.txt
