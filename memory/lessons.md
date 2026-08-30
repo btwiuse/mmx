@@ -114,3 +114,17 @@ change, every command benefits; no per-command wiring.
 The save hook must round-trip through `config.WriteFile` so the
 newly rotated values hit disk before the function returns; otherwise
 a retry on the same call would see the same stale token.
+## go-selfupdate version check semantics
+
+`Updater.UpdateSelf` doesn't auto-detect "already on latest" — you
+have to compare current vs latest yourself before calling it. The
+correct comparison is **current >= latest** (we are up-to-date). My
+first version used `lessOrEqual(current, latest)`, which was inverted:
+any older running version satisfied the condition and got the
+"already on latest" message. Renamed to `greaterOrEqual` and flipped.
+
+`UpdateSelf` also wants the version string in canonical `vX.Y.Z`
+form. Pass `cleanSemver(current)` rather than `mmxver.Version`
+verbatim so the library sees the same shape we used for the
+comparison (otherwise it might re-detect "newer" post-update and
+try to download again).
