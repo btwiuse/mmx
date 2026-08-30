@@ -71,9 +71,11 @@ func newReplCmd() *cobra.Command {
 		Short: "Start an interactive multi-turn chat session",
 		Long: `Start an interactive multi-turn chat session.
 
-Reads one line at a time from stdin via bufio.Scanner (no raw-mode line
-editing — backspace and history navigation aren't bound to keys the way
-they would be in a TTY-raw REPL; just delete, retype, and hit Enter).
+When stdout/stderr are both TTYs, the REPL uses a bubbline-based
+readline editor: arrow keys, history (saved to ~/.mmx/history),
+backspace, Ctrl-C to clear the line, Ctrl-D to exit, and Tab to
+complete slash commands. When stdin is not a TTY (piped scripts,
+CI), the REPL falls back to plain line-buffered stdin reading.
 
 Slash commands:
   /exit    Exit the conversation
@@ -484,15 +486,14 @@ func newReplState(cmd *cobra.Command, cfg *config.Resolved) *replState {
 	}
 }
 
-// runRepl drives an interactive chat loop. It reads one line at a time
-// from stdin via bufio.Scanner — no raw-mode line editing, just plain
-// terminal line-buffered input. Slash commands (/exit, /clear, /system,
-// /model, /save, /help, /history) work; everything else becomes a
-// user message that we send to /anthropic/v1/messages with streaming on.
+// runRepl drives an interactive chat loop. It picks a line editor
+// based on TTY status (bubbline + history + slash-completion when
+// stdin/stdout is a TTY, plain bufio.Scanner otherwise) and dispatches
+// each non-slash line to streamReplOnce.
 //
-// History navigation and inline editing would require a raw-mode line
-// editor; that's a follow-up. The simple version lets users delete+retype,
-// which is the minimum viable REPL.
+// Slash commands (/exit, /clear, /system, /model, /save, /help,
+// /history) work; everything else becomes a user message that we send
+// to /anthropic/v1/messages with streaming on.
 func runRepl(ctx context.Context, cmd *cobra.Command) error {
 	cfg, err := resolveChatConfig(cmd)
 	if err != nil {
@@ -509,8 +510,12 @@ func runRepl(ctx context.Context, cmd *cobra.Command) error {
 
 	state := newReplState(cmd, cfg)
 	client := httpclient.New(cfg)
-	scanner := bufio.NewScanner(os.Stdin)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+
+	editor, err := newReplLineEditor()
+	if err != nil {
+		return err
+	}
+	defer editor.Close()
 
 	fmt.Println()
 	fmt.Printf("MiniMax Chat REPL\n")
@@ -525,30 +530,10 @@ func runRepl(ctx context.Context, cmd *cobra.Command) error {
 	fmt.Printf("Type / for commands, /exit to quit.\n")
 	fmt.Println()
 
-	for {
-		fmt.Print("> ")
-		if !scanner.Scan() {
-			// EOF or error — exit cleanly.
-			fmt.Println()
-			return scanner.Err()
-		}
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-
-		if strings.HasPrefix(line, "/") {
-			exit, err := handleReplSlash(state, scanner, line)
-			if err != nil {
-				return err
-			}
-			if exit {
-				fmt.Println("Goodbye!")
-				return nil
-			}
-			continue
-		}
-
+	// streamLine wraps streamReplOnce so the user sees the assistant
+	// reply appended to state.messages (preserving the previous
+	// semantics) and prints a trailing newline.
+	streamLine := func(line string) error {
 		state.messages = append(state.messages, chatMessage{Role: "user", Content: line})
 
 		body := chatRequest{
@@ -571,16 +556,18 @@ func runRepl(ctx context.Context, cmd *cobra.Command) error {
 
 		text, err := streamReplOnce(ctx, client, cfg, body)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[error] %v\n", err)
-			continue
+			return err
 		}
 		if text == "" {
 			fmt.Println("[empty response]")
-			continue
+			return nil
 		}
 		state.messages = append(state.messages, chatMessage{Role: "assistant", Content: text})
 		fmt.Println() // newline after the streamed response
+		return nil
 	}
+
+	return runReplReadLoop(editor, state, streamLine)
 }
 
 // streamReplOnce streams one completion from the chat API. Used by the
@@ -643,7 +630,7 @@ func streamReplOnce(ctx context.Context, client *httpclient.Client, cfg *config.
 
 // handleReplSlash routes a slash-command. Returns true if the user asked
 // to exit. Errors are non-fatal — we print them and continue the loop.
-func handleReplSlash(state *replState, scanner *bufio.Scanner, line string) (bool, error) {
+func handleReplSlash(state *replState, line string) (bool, error) {
 	parts := strings.SplitN(strings.TrimSpace(line), " ", 2)
 	cmd := parts[0]
 	arg := ""

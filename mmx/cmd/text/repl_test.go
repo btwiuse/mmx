@@ -1,7 +1,6 @@
 package text
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -96,8 +95,7 @@ func TestNewReplStateDefaultsFromConfig(t *testing.T) {
 
 func TestHandleReplSlashExit(t *testing.T) {
 	state := fakeREPLState()
-	scanner := bufio.NewScanner(strings.NewReader("")) // unused for /exit
-	exit, err := handleReplSlash(state, scanner, "/exit")
+	exit, err := handleReplSlash(state, "/exit")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,9 +108,8 @@ func TestHandleReplSlashClearAndHistory(t *testing.T) {
 	state := fakeREPLState()
 	state.messages = []chatMessage{{Role: "user", Content: "hi"}}
 
-	scanner := bufio.NewScanner(strings.NewReader(""))
 	out := captureStdout(t, func() {
-		_, err := handleReplSlash(state, scanner, "/clear")
+		_, err := handleReplSlash(state, "/clear")
 		if err != nil {
 			t.Errorf("/clear: %v", err)
 		}
@@ -129,7 +126,7 @@ func TestHandleReplSlashClearAndHistory(t *testing.T) {
 		{Role: "assistant", Content: "hello"},
 	}
 	out = captureStdout(t, func() {
-		_, err := handleReplSlash(state, scanner, "/history")
+		_, err := handleReplSlash(state, "/history")
 		if err != nil {
 			t.Errorf("/history: %v", err)
 		}
@@ -145,11 +142,10 @@ func TestHandleReplSlashClearAndHistory(t *testing.T) {
 func TestHandleReplSlashSystemAndModel(t *testing.T) {
 	state := fakeREPLState()
 	state.system = "initial"
-	scanner := bufio.NewScanner(strings.NewReader(""))
 
 	// /system with no arg → echoes the current value.
 	out := captureStdout(t, func() {
-		_, err := handleReplSlash(state, scanner, "/system")
+		_, err := handleReplSlash(state, "/system")
 		if err != nil {
 			t.Errorf("/system: %v", err)
 		}
@@ -160,7 +156,7 @@ func TestHandleReplSlashSystemAndModel(t *testing.T) {
 
 	// /system with new value → updates state.
 	out = captureStdout(t, func() {
-		_, err := handleReplSlash(state, scanner, "/system be helpful")
+		_, err := handleReplSlash(state, "/system be helpful")
 		if err != nil {
 			t.Errorf("/system: %v", err)
 		}
@@ -174,7 +170,7 @@ func TestHandleReplSlashSystemAndModel(t *testing.T) {
 
 	// /model with no arg → echoes; with arg → updates.
 	out = captureStdout(t, func() {
-		_, err := handleReplSlash(state, scanner, "/model")
+		_, err := handleReplSlash(state, "/model")
 		if err != nil {
 			t.Errorf("/model: %v", err)
 		}
@@ -183,7 +179,7 @@ func TestHandleReplSlashSystemAndModel(t *testing.T) {
 		t.Errorf("/model with no arg should echo: %s", out)
 	}
 	out = captureStdout(t, func() {
-		_, err := handleReplSlash(state, scanner, "/model MiniMax-H3")
+		_, err := handleReplSlash(state, "/model MiniMax-H3")
 		if err != nil {
 			t.Errorf("/model: %v", err)
 		}
@@ -195,9 +191,8 @@ func TestHandleReplSlashSystemAndModel(t *testing.T) {
 
 func TestHandleReplSlashHelp(t *testing.T) {
 	state := fakeREPLState()
-	scanner := bufio.NewScanner(strings.NewReader(""))
 	out := captureStdout(t, func() {
-		_, err := handleReplSlash(state, scanner, "/help")
+		_, err := handleReplSlash(state, "/help")
 		if err != nil {
 			t.Errorf("/help: %v", err)
 		}
@@ -211,9 +206,8 @@ func TestHandleReplSlashHelp(t *testing.T) {
 
 func TestHandleReplSlashUnknown(t *testing.T) {
 	state := fakeREPLState()
-	scanner := bufio.NewScanner(strings.NewReader(""))
 	out := captureStdout(t, func() {
-		_, err := handleReplSlash(state, scanner, "/bogus")
+		_, err := handleReplSlash(state, "/bogus")
 		if err != nil {
 			t.Errorf("/bogus: %v", err)
 		}
