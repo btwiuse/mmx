@@ -25,8 +25,11 @@ import (
 	"github.com/btwiuse/mmx/mmx/internal/options"
 )
 
-// Version matches CLI_VERSION in mmx-cli/src/version.ts.
-const Version = "1.0.22"
+// Version matches CLI_VERSION in mmx-cli/src/version.ts. It's a `var`
+// (not const) so the linker can override it via -ldflags "-X"; the
+// release pipeline stamps both this symbol and the one in
+// mmx/internal/version/package.go.
+var Version = "1.0.22"
 
 // NewRootCommand returns the cobra command tree for the mmx CLI.
 //

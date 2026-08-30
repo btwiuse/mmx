@@ -89,7 +89,7 @@ jobs:
             out="bin/mmx"
           fi
           go build -trimpath \
-            -ldflags="-s -w -X github.com/btwiuse/mmx/mmx/internal/version.Version=${VERSION}" \
+            -ldflags="-s -w -X github.com/btwiuse/mmx/mmx.Version=${VERSION} -X github.com/btwiuse/mmx/mmx/internal/version.Version=${VERSION}" \
             -o "$out" ./cmd/mmx
           chmod +x "$out" || true
 

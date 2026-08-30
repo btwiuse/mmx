@@ -4,8 +4,10 @@
 //
 //	go build -ldflags "-X github.com/btwiuse/mmx/mmx/internal/version.Version=1.0.22"
 //
-// Until that's wired up in CI (see release pipeline), the variable
-// defaults to "dev" so `mmx --version` prints "mmx dev".
+// The release pipeline at .github/workflows/release.yml wires this so
+// that the version stamped into the binary matches the release tag.
 package version
 
-const Version = "1.0.22"
+// Version is a var (not const) because go's -ldflags -X only overrides
+// string variables, not constants.
+var Version = "1.0.22"
