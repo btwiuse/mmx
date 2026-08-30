@@ -104,11 +104,11 @@ jobs:
           if [ "${{ matrix.os }}" = "windows" ]; then
             cp bin/mmx.exe "$staging/mmx.exe"
             (cd "$(dirname "$staging")" && zip -qr "$name.zip" "$name")
-            cp "$name.zip" "dist/${name}.zip"
+            cp "$(dirname "$staging")/$name.zip" "dist/${name}.zip"
           else
             cp bin/mmx "$staging/mmx"
             (cd "$(dirname "$staging")" && tar -czf "$name.tar.gz" "$name")
-            cp "$name.tar.gz" "dist/${name}.tar.gz"
+            cp "$(dirname "$staging")/$name.tar.gz" "dist/${name}.tar.gz"
           fi
 
       - name: Upload artifact
