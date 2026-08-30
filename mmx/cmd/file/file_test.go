@@ -118,3 +118,44 @@ func TestRunUploadEndToEnd(t *testing.T) {
 	}
 	_ = json.RawMessage{}
 }
+
+func TestFlexIDRoundTripsNumericShape(t *testing.T) {
+	// Upstream returns numeric IDs for uploaded files (e.g.
+	// 436248302702888) and string IDs elsewhere. Round-tripping the
+	// JSON must preserve the wire shape — never widen a number to a
+	// string or vice versa — so pipe consumers (jq, scripts, agents)
+	// can rely on the type they expect.
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"number in → number out", `436248302702888`, `436248302702888`},
+		{"string in → string out", `"file-abc"`, `"file-abc"`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var id flexID
+			if err := json.Unmarshal([]byte(c.in), &id); err != nil {
+				t.Fatalf("unmarshal %q: %v", c.in, err)
+			}
+			out, err := json.Marshal(id)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if string(out) != c.want {
+				t.Errorf("got %s, want %s", out, c.want)
+			}
+		})
+	}
+}
+
+func TestFlexIDUnmarshalNull(t *testing.T) {
+	var id flexID
+	if err := json.Unmarshal([]byte("null"), &id); err != nil {
+		t.Fatalf("unmarshal null: %v", err)
+	}
+	if id.String() != "" {
+		t.Errorf("null → %q, want empty", id.String())
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/btwiuse/mmx/mmx/cmd/cmdhelpers"
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
+	"github.com/btwiuse/mmx/mmx/internal/output"
 	"github.com/btwiuse/mmx/mmx/internal/quota"
 )
 
@@ -67,8 +68,8 @@ func runShow(ctx context.Context, cmd *cobra.Command) error {
 		return err
 	}
 
-	switch cfg.Output {
-	case "json":
+	switch output.Detect(cfg.Output) {
+	case output.ModeJSON:
 		return renderJSON(body)
 	default:
 		return renderText(cmd, cfg, body)

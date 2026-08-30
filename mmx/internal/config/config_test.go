@@ -159,8 +159,11 @@ func TestResolveDefaultsToGlobal(t *testing.T) {
 		if cfg.Timeout != 300 {
 			t.Errorf("Timeout default: got %d, want 300", cfg.Timeout)
 		}
-		if cfg.Output != "text" {
-			t.Errorf("Output default: %q", cfg.Output)
+		// Output is intentionally left empty when no flag/env/file
+		// sets it — callers (output.Detect) decide text vs json from
+		// the flag value and TTY state.
+		if cfg.Output != "" {
+			t.Errorf("Output default: got %q, want \"\"", cfg.Output)
 		}
 	})
 }

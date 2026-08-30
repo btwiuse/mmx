@@ -168,9 +168,9 @@ func Resolve(flags Flags) (*Resolved, error) {
 	if output == "" {
 		output = normalizeOutput(file.Output)
 	}
-	if output == "" {
-		output = "text"
-	}
+	// Leave output empty when nothing explicitly set it; downstream
+	// rendering (e.g. output.Detect) decides text vs json based on the
+	// --output flag, TTY state, and other signals.
 
 	timeout := flags.Timeout
 	if timeout == 0 {

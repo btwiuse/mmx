@@ -19,6 +19,7 @@ import (
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/httpclient"
+	"github.com/btwiuse/mmx/mmx/internal/output"
 )
 
 // NewCmd returns the `mmx text` resource command with subcommands attached.
@@ -236,21 +237,19 @@ func runChat(ctx context.Context, cmd *cobra.Command, args []string) error {
 
 	text := extractText(resp.Content)
 
-	switch cfg.Output {
-	case "json":
+	switch output.Detect(cfg.Output) {
+	case output.ModeJSON:
 		out, err := json.MarshalIndent(resp, "", "  ")
 		if err != nil {
 			return err
 		}
 		fmt.Fprintln(os.Stdout, string(out))
-	case "text", "":
+	default:
 		if cfg.Quiet {
 			fmt.Println(text)
 		} else {
 			fmt.Println(text)
 		}
-	default:
-		fmt.Println(text)
 	}
 	return nil
 }

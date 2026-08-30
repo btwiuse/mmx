@@ -22,6 +22,7 @@ import (
 	"github.com/btwiuse/mmx/mmx/internal/config"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/httpclient"
+	"github.com/btwiuse/mmx/mmx/internal/output"
 )
 
 // NewCmd returns the `mmx file` resource command with subcommands.
@@ -96,11 +97,11 @@ type fileUploadResponse struct {
 }
 
 type fileInfo struct {
-	FileID   string `json:"file_id"`
-	Bytes    int64  `json:"bytes"`
-	CreatedAt int64 `json:"created_at"`
-	Filename string `json:"filename"`
-	Purpose  string `json:"purpose"`
+	FileID    flexID  `json:"file_id"`
+	Bytes     int64   `json:"bytes"`
+	CreatedAt int64   `json:"created_at"`
+	Filename  string  `json:"filename"`
+	Purpose   string  `json:"purpose"`
 }
 
 type fileListResponse struct {
@@ -108,16 +109,58 @@ type fileListResponse struct {
 }
 
 type fileListEntry struct {
-	FileID   string `json:"file_id"`
-	Bytes    int64  `json:"bytes"`
-	CreatedAt int64 `json:"created_at"`
-	Filename string `json:"filename"`
-	Purpose  string `json:"purpose"`
+	FileID    flexID  `json:"file_id"`
+	Bytes     int64   `json:"bytes"`
+	CreatedAt int64   `json:"created_at"`
+	Filename  string  `json:"filename"`
+	Purpose   string  `json:"purpose"`
 }
 
 type fileDeleteResponse struct {
-	FileID string `json:"file_id"`
+	FileID flexID `json:"file_id"`
 }
+
+// flexID accepts either a JSON number or a JSON string for IDs. The
+// upstream API has historically returned numeric IDs for uploaded
+// files (e.g. 436248302702888) and string IDs for other endpoints;
+// we round-trip the original shape so JSON output matches upstream
+// byte-for-byte (file upload emits a number, file delete emits a
+// string, etc.).
+type flexID struct {
+	text     string
+	numeric  bool
+	isString bool
+}
+
+func (f *flexID) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || string(data) == "null" {
+		*f = flexID{}
+		return nil
+	}
+	if data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*f = flexID{text: s, isString: true}
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(data, &n); err != nil {
+		return err
+	}
+	*f = flexID{text: n.String(), numeric: true}
+	return nil
+}
+
+func (f flexID) MarshalJSON() ([]byte, error) {
+	if f.numeric {
+		return json.Marshal(json.Number(f.text))
+	}
+	return json.Marshal(f.text)
+}
+
+func (f flexID) String() string { return f.text }
 
 // ── upload ────────────────────────────────────────────────────────────────
 
@@ -200,7 +243,8 @@ func runUpload(ctx context.Context, cmd *cobra.Command) error {
 		}
 		return nil
 	}
-	if cfg.Output == "json" {
+	switch output.Detect(cfg.Output) {
+	case output.ModeJSON:
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(resp.File)
@@ -260,7 +304,8 @@ func runList(ctx context.Context, cmd *cobra.Command) error {
 	}
 	files := resp.Files
 
-	if cfg.Output == "json" {
+	switch output.Detect(cfg.Output) {
+	case output.ModeJSON:
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(resp)
@@ -325,7 +370,8 @@ func runDelete(ctx context.Context, cmd *cobra.Command) error {
 		fmt.Println("deleted")
 		return nil
 	}
-	if cfg.Output == "json" {
+	switch output.Detect(cfg.Output) {
+	case output.ModeJSON:
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(map[string]any{"file_id": resp.FileID, "deleted": true})

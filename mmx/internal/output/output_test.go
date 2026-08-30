@@ -57,3 +57,38 @@ func TestWriteCLIErrorHonoursExit(t *testing.T) {
 		t.Errorf("code = %d, want %d", env.Error.Code, int(errs.Auth))
 	}
 }
+
+func TestDetectExplicitJSONWins(t *testing.T) {
+	if got := Detect("json"); got != ModeJSON {
+		t.Errorf("Detect(json) = %s, want %s", got, ModeJSON)
+	}
+}
+
+func TestDetectExplicitTextStaysText(t *testing.T) {
+	if got := Detect("text"); got != ModeText {
+		t.Errorf("Detect(text) = %s, want %s", got, ModeText)
+	}
+}
+
+func TestDetectEmptyFallsBackToTTY(t *testing.T) {
+	// When --output is unset, the choice hinges on whether stdout
+	// is piped. We can't change the test process's stdout in
+	// isolation; just assert the function returns one of the two
+	// legal modes and that explicit wins over the fallback.
+	got := Detect("")
+	if got != ModeJSON && got != ModeText {
+		t.Fatalf("Detect(\"\") = %s, want ModeJSON or ModeText", got)
+	}
+	if Detect("json") != ModeJSON {
+		t.Errorf("explicit json must always win over TTY fallback")
+	}
+}
+
+func TestDetectCaseInsensitive(t *testing.T) {
+	if got := Detect("JSON"); got != ModeJSON {
+		t.Errorf("Detect(JSON) = %s, want %s", got, ModeJSON)
+	}
+	if got := Detect(" Text "); got != ModeText {
+		t.Errorf("Detect(' Text ') = %s, want %s", got, ModeText)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 )
@@ -99,4 +100,33 @@ func WriteCLIError(w io.Writer, mode Mode, err error) error {
 		msg = err.Error()
 	}
 	return WriteError(w, mode, code, msg, hint)
+}
+
+// Detect returns the rendering mode for a given --output flag value.
+// When the flag is empty or "text" we still escalate to ModeJSON if
+// stdout is not a TTY — matching the JS upstream `_(e.output)` rule
+// that pipes get JSON by default.
+//
+// When the flag is explicitly "json" we honor it regardless of TTY,
+// so users can pipe through `jq` from a real terminal.
+func Detect(flagValue string) Mode {
+	v := strings.TrimSpace(strings.ToLower(flagValue))
+	if v == "json" {
+		return ModeJSON
+	}
+	if v == "text" {
+		return ModeText
+	}
+	if isStdoutPiped() {
+		return ModeJSON
+	}
+	return ModeText
+}
+
+func isStdoutPiped() bool {
+	fi, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice == 0
 }

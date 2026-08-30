@@ -9,7 +9,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -368,12 +367,9 @@ func remapCobraError(err error) error {
 // jsonMode returns ModeJSON when --output was set to "json" on any
 // command in the chain or when stdout is not a TTY.
 func jsonMode(root *cobra.Command) output.Mode {
-	if v, err := root.Flags().GetString("output"); err == nil && v == "json" {
-		return output.ModeJSON
+	if root == nil {
+		return output.ModeText
 	}
-	fi, _ := os.Stdout.Stat()
-	if fi != nil && (fi.Mode()&os.ModeCharDevice) == 0 {
-		return output.ModeJSON
-	}
-	return output.ModeText
+	v, _ := root.Flags().GetString("output")
+	return output.Detect(v)
 }
