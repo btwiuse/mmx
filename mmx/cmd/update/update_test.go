@@ -51,26 +51,29 @@ func TestCleanSemver(t *testing.T) {
 	}
 }
 
-func TestLessOrEqual(t *testing.T) {
+func TestGreaterOrEqual(t *testing.T) {
 	cases := []struct {
 		name       string
 		a, b       string
 		want       bool
 	}{
 		{"eq", "v1.0.0", "v1.0.0", true},
-		{"less-patch", "v1.0.0", "v1.0.1", true},
-		{"greater-patch", "v1.0.1", "v1.0.0", false},
-		{"less-minor", "v0.9.0", "v1.0.0", true},
-		{"greater-major", "v2.0.0", "v1.99.99", false},
+		{"less-patch", "v1.0.0", "v1.0.1", false},
+		{"greater-patch", "v1.0.1", "v1.0.0", true},
+		{"less-minor", "v0.9.0", "v1.0.0", false},
+		{"greater-major", "v2.0.0", "v1.99.99", true},
 		{"garbage-a", "garbage", "v1.0.0", false},
 		{"garbage-b", "v1.0.0", "garbage", false},
 		// Mixed prefix: cleanSemver prepends "v" so both normalize.
 		{"current-with-v-latest-without", "v0.1.0", "0.1.0", true},
 		{"current-without-v-latest-with", "0.1.0", "v0.1.0", true},
+		// Real-world regression: 0.0.1 must NOT be reported as up-to-date
+		// with 0.1.0.
+		{"old-version-stale", "v0.0.1", "0.1.0", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := lessOrEqual(c.a, c.b); got != c.want {
+			if got := greaterOrEqual(c.a, c.b); got != c.want {
 				t.Errorf("%s vs %s: got %v want %v", c.a, c.b, got, c.want)
 			}
 		})

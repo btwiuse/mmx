@@ -113,10 +113,9 @@ func runUpdate(cmd *cobra.Command) error {
 	}
 	fmt.Fprintf(out, "Latest:  %s\n", latest)
 
-	if lessOrEqual(current, latest) {
-		// Already on the latest. The --check short-circuit prints the
-		// "no update available" line; without --check we return after
-		// telling the user the same thing.
+	// "Up to date" means current >= latest. Anything strictly below
+	// latest is a real upgrade.
+	if greaterOrEqual(current, latest) {
 		if check {
 			fmt.Fprintln(out, "Already on the latest version.")
 			return nil
@@ -131,7 +130,9 @@ func runUpdate(cmd *cobra.Command) error {
 		return nil
 	}
 
-	rel, err := updater.UpdateSelf(ctx, current, repo)
+// UpdateSelf needs `current` to compare against the upstream version;
+// pass our semver-normalised form.
+	rel, err := updater.UpdateSelf(ctx, cleanSemver(current), repo)
 	if err != nil {
 		return fmt.Errorf("update failed: %w", err)
 	}
@@ -154,16 +155,16 @@ func cleanSemver(s string) string {
 	return s
 }
 
-// lessOrEqual reports whether a ≤ b under semver. Returns false when
+// greaterOrEqual reports whether a ≥ b under semver. Returns false when
 // either side is unparseable so the caller treats "unparseable" as
-// "newer".
-func lessOrEqual(a, b string) bool {
+// "older than the running binary".
+func greaterOrEqual(a, b string) bool {
 	pa, errA := goversion.NewVersion(cleanSemver(a))
 	pb, errB := goversion.NewVersion(cleanSemver(b))
 	if errA != nil || errB != nil {
 		return false
 	}
-	return pa.LessThanOrEqual(pb)
+	return pa.GreaterThanOrEqual(pb)
 }
 
 // pickToken returns the best available GitHub token from the standard env
