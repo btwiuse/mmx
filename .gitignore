@@ -4,3 +4,8 @@ bin/
 *.out
 .DS_Store
 js/node_modules/
+
+# Local env files with secrets — never commit.
+my.env
+.env
+.env.*
