@@ -3,6 +3,7 @@ package mmx
 import (
 	"bytes"
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -199,3 +200,93 @@ func TestWriteCLIErrorJSONEnvelope(t *testing.T) {
 
 // _ = output.ModeJSON — silence unused-import if unused.
 var _ = output.ModeJSON
+
+func TestWantsBanner(t *testing.T) {
+	// helpWillRender answers "is the invocation going to land on the
+	// root command's help page?" — `--version` / `-v` are handled in a
+	// separate pre-check inside maybePrintBanner (see
+	// [TestBannerSuppressedByVersion]).
+	cases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"no args", nil, true},
+		{"empty slice", []string{}, true},
+		{"only flags", []string{"--region", "cn", "--no-color"}, true},
+		{"help long", []string{"--help"}, true},
+		{"help short", []string{"-h"}, true},
+		{"help with flag", []string{"--region", "cn", "--help"}, true},
+		{"auth login verb", []string{"auth", "login"}, false},
+		{"single verb", []string{"quota"}, false},
+		{"auth --help (subcommand)", []string{"auth", "--help"}, false},
+		{"auth -h (subcommand)", []string{"auth", "-h"}, false},
+		{"version long", []string{"--version"}, true},
+		{"version short", []string{"-v"}, true},
+		{"version with verb", []string{"update", "--version"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := helpWillRender(NewRootCommand(), tc.args); got != tc.want {
+				t.Errorf("helpWillRender(%v) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestBannerSuppressedByVersion exercises maybePrintBanner directly
+// (not helpWillRender) so we can verify that --version / -v disable
+// the banner before the help-predictor even runs.
+func TestBannerSuppressedByVersion(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"version long", []string{"--version"}},
+		{"version short", []string{"-v"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := os.Stdout
+			os.Stdout = w
+			defer func() { os.Stdout = old }()
+			maybePrintBanner(NewRootCommand(), tc.args)
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			out, _ := io.ReadAll(r)
+			if len(out) > 0 {
+				t.Errorf("banner shown for %v: %q", tc.args, out)
+			}
+		})
+	}
+}
+
+func TestWantsJSON(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"no output flag", nil, false},
+		{"output json two-arg", []string{"--output", "json"}, true},
+		{"output JSON uppercase", []string{"--output", "JSON"}, true},
+		{"output json equals", []string{"--output=json"}, true},
+		{"output text", []string{"--output", "text"}, false},
+		{"-o json short", []string{"-o", "json"}, true},
+		{"-o=json equals", []string{"-o=json"}, true},
+		{"unrelated flag", []string{"--quiet"}, false},
+		{"output json mid-flags", []string{"--region", "cn", "--output", "json"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := wantsJSON(tc.args); got != tc.want {
+				t.Errorf("wantsJSON(%v) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+}

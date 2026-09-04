@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -26,6 +27,7 @@ import (
 	"github.com/btwiuse/mmx/mmx/cmd/update"
 	"github.com/btwiuse/mmx/mmx/cmd/video"
 	"github.com/btwiuse/mmx/mmx/cmd/vision"
+	"github.com/btwiuse/mmx/mmx/internal/banner"
 	"github.com/btwiuse/mmx/mmx/internal/errs"
 	"github.com/btwiuse/mmx/mmx/internal/options"
 	"github.com/btwiuse/mmx/mmx/internal/output"
@@ -43,11 +45,9 @@ var Version = "1.0.22"
 // auth, text, speech, image, video, search, vision, quota, config, file, update.
 func NewRootCommand() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "mmx <resource> <command> [flags]",
-		Short: "CLI for the MiniMax AI Platform",
-		Long: `mmx is a Go port of the mmx-cli reference for the MiniMax AI Platform.
-Generate text, speech, images, and video; search the web; describe images;
-manage files; query quota; configure auth and regions.`,
+		Use:           "mmx <resource> <command> [flags]",
+		Short:         "CLI for the MiniMax AI Platform",
+		Long:          "mmx is a Go port of the mmx-cli reference for the MiniMax AI Platform.\nGenerate text, speech, images, and video; search the web; describe images;\nmanage files; query quota; configure auth and regions.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -239,6 +239,16 @@ func boolToStr(v bool) string {
 // responsible for the print; Execute just returns the exit code.
 func Execute(ctx context.Context) int {
 	root := NewRootCommand()
+
+	// Pre-emit the MiniMax brand mark before fang renders help so the
+	// banner appears at the very top of any help-displaying invocation
+	// (`mmx`, `mmx --help`, `mmx -h`). We render it ourselves instead
+	// of putting it in root.Long because fang's [charm.land/fang/v2]
+	// would run the banner through lipgloss's PaddingLeft, breaking
+	// the block-art column alignment. Mirrors the JS render in
+	// js/src/registry.ts:175-202.
+	maybePrintBanner(root, os.Args[1:])
+
 	err := fang.Execute(ctx, root,
 		fang.WithVersion(Version),
 		fang.WithErrorHandler(jsonAwareErrorHandler(root)),
@@ -250,6 +260,126 @@ func Execute(ctx context.Context) int {
 		return int(errs.Code(remapCobraError(err)))
 	}
 	return 0
+}
+
+// maybePrintBanner emits the brand mark to root's stdout when the
+// current invocation is going to render help. We only fire when at
+// least one of these is true:
+//   - args contains `--help` or `-h`
+//   - args leaves no positional verb for cobra to dispatch (empty
+//     `mmx`, or only flags like `mmx --region cn`)
+//
+// non-help invocations (e.g. `mmx auth login`) get no banner, matching
+// JS behavior where the brand mark only appears on the root help
+// page.
+//
+// We also skip the banner when `--output json` is set — the user has
+// explicitly asked for machine-readable output, so the brand mark
+// would only get in the way of jq pipelines.
+func maybePrintBanner(root *cobra.Command, args []string) {
+	if wantsJSON(args) {
+		return
+	}
+	// Asking for the version explicitly bypasses the banner too;
+	// fang handles --version / -v by exiting with just the version
+	// string, mirroring js/src/main.ts:39-42.
+	for _, a := range args {
+		if a == "--version" || a == "-v" {
+			return
+		}
+	}
+	if !helpWillRender(root, args) {
+		return
+	}
+	noColor := false
+	for _, a := range args {
+		if a == "--no-color" {
+			noColor = true
+			break
+		}
+	}
+	w := os.Stdout
+	_ = banner.Render(w, banner.ShouldRender(w, noColor))
+}
+
+// helpWillRender returns true when cobra will end up showing the
+// root command's help for this invocation. We only print the banner
+// on root help — js/src/registry.ts:146-173 only invokes the brand
+// mark from printRootHelp, which is reached when
+// `commandPath.length === 0`. Subcommand help (e.g. `mmx auth --help`)
+// goes through printCommandHelp in JS, which omits the banner.
+//
+// We re-parse args through cobra's flag set so that values consumed
+// by flags (e.g. `--region cn`'s "cn") don't get mistaken for positional
+// verbs. This mirrors what cobra itself sees at execute-time, so our
+// prediction stays in sync with the actual auto-help decision.
+//
+// The banner fires whenever no positional verb reaches cobra — that
+// catches `mmx`, `mmx --help`, `mmx --region cn`, and friends. Any
+// non-empty post-parse positional list means a subcommand is being
+// addressed (or being helped), so we stay quiet.
+func helpWillRender(root *cobra.Command, args []string) bool {
+	fs := cloneFlagSet(root)
+	err := fs.Parse(args)
+	if err == pflag.ErrHelp {
+		// `--help` / `-h` was consumed by the root flag set. Cobra's
+		// flag-walk-up would otherwise find it on the root, so the help
+		// page that renders is the root one — which IS the page that
+		// should carry the banner. Empty positional list confirms this.
+		return len(fs.Args()) == 0
+	}
+	if err != nil {
+		// Real flag parse failure (unknown flag, missing value, etc.)
+		// will surface as a usage error later; treat it as help-worthy
+		// so the user still gets the brand mark on the diagnostic page.
+		return true
+	}
+	return len(fs.Args()) == 0
+}
+
+// cloneFlagSet returns a shallow copy of root's flag set so we can run
+// [pflag.FlagSet.Parse] against it without mutating the live flag
+// values that fang.Execute will observe. We don't actually need the
+// flag values here — only the post-parse positional argument list.
+//
+// We pipe Parse's automatic Usage printout to io.Discard because
+// pflag.PrintDefaults otherwise writes its own help block to stderr
+// on any parse failure (including `ErrHelp` from `--help`), which
+// would race with the real help output we eventually emit.
+func cloneFlagSet(root *cobra.Command) *pflag.FlagSet {
+	src := root.Flags()
+	dst := pflag.NewFlagSet(root.Name(), pflag.ContinueOnError)
+	dst.ParseErrorsWhitelist.UnknownFlags = true
+	dst.SetOutput(io.Discard)
+	src.VisitAll(func(f *pflag.Flag) {
+		dst.AddFlag(f)
+	})
+	return dst
+}
+
+// wantsJSON reports whether the user asked for JSON output. We treat
+// `--output json` as a hard signal that the caller is scripting the
+// CLI and shouldn't get ASCII art injected into the output stream.
+func wantsJSON(args []string) bool {
+	for i, a := range args {
+		if a != "--output" && a != "-o" {
+			continue
+		}
+		if i+1 < len(args) && strings.EqualFold(args[i+1], "json") {
+			return true
+		}
+	}
+	// Also support --output=json / -o=json
+	for _, a := range args {
+		if !strings.HasPrefix(a, "--output=") && !strings.HasPrefix(a, "-o=") {
+			continue
+		}
+		val := a[strings.IndexByte(a, '=')+1:]
+		if strings.EqualFold(val, "json") {
+			return true
+		}
+	}
+	return false
 }
 
 // bindGlobalFlag adds a single OptionDef as a persistent flag on cmd.
